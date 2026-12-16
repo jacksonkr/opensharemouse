@@ -65,11 +65,14 @@ def _write_frame(sock: socket.socket, payload: bytes) -> None:
 
 
 def tune_socket(sock: socket.socket) -> None:
+    if sock.family not in (socket.AF_INET, socket.AF_INET6):
+        return  # e.g. a Unix socketpair in tests
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
     # Aggressive OS-level keepalive where supported (belt and braces; the
     # application heartbeat is what we actually rely on).
-    for opt, val in (("TCP_KEEPIDLE", 5), ("TCP_KEEPINTVL", 2), ("TCP_KEEPCNT", 3)):
+    for opt, val in (("TCP_KEEPIDLE", 5), ("TCP_KEEPALIVE", 5), ("TCP_KEEPINTVL", 2),
+                     ("TCP_KEEPCNT", 3)):
         if hasattr(socket, opt):
             try:
                 sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, opt), val)
