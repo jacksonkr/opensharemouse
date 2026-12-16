@@ -52,7 +52,7 @@ CLIPBOARD_POLL = 0.3
 DOUBLE_PRESS = 0.5       # seconds between the two presses of the panic key
 
 SETTINGS_LIVE = {  # settings the UI may change, applied immediately
-    "clipboard": bool, "swap_ctrl_cmd": bool, "mouse_speed": float,
+    "clipboard": bool, "mouse_speed": float,
     "scroll_speed": float, "invert_scroll": bool, "hide_cursor": bool,
     "prevent_corners": bool, "corner_size": int, "switch_modifier": str,
     "panic_key": str, "panic_double_press": bool,
@@ -60,6 +60,7 @@ SETTINGS_LIVE = {  # settings the UI may change, applied immediately
 SETTINGS_RESTART = {  # need a restart to take effect
     "name": str, "password": str, "port": int, "discovery": bool, "ui_port": int,
 }
+SHORTCUT_STYLES = ("system", "windows", "macos")
 
 
 class Mode(Enum):
@@ -685,9 +686,37 @@ class Node:
             self._send(pid, {"t": "leave", "to": to, "x": x, "y": y})
 
     def _remap_key(self, name: str) -> str:
-        if self.cfg.swap_ctrl_cmd and {self._controller_os, self.os_name} == {"windows", "macos"}:
+        """Apply the shared keyboard-shortcut style to keys from another OS.
+
+        system  - no translation: each OS uses its own shortcuts
+        windows - Windows shortcuts everywhere: on a Mac, Ctrl acts as Cmd
+        macos   - Mac shortcuts everywhere: on a PC, Cmd acts as Ctrl
+        """
+        if self._controller_os == self.os_name:
+            return name
+        style = self.shortcut_style
+        if (style == "windows" and self.os_name == "macos") or \
+                (style == "macos" and self.os_name == "windows"):
             return swap_ctrl_meta(name)
         return name
+
+    @property
+    def shortcut_style(self) -> str:
+        style = self.cfg.layout.get("shortcuts", "system")
+        return style if style in SHORTCUT_STYLES else "system"
+
+    def set_shortcut_style(self, style: str) -> None:
+        """Shared setting: stored in the synced layout document."""
+        if style not in SHORTCUT_STYLES:
+            return
+        with self._lock:
+            if self.shortcut_style == style:
+                return
+            new = copy.deepcopy(self.cfg.layout)
+            new["shortcuts"] = style
+            new["version"] = new.get("version", 0) + 1
+            new["by"] = self.id
+            self._adopt_layout(new, broadcast=True)
 
     def _apply_key(self, name: str, down: bool) -> None:
         name = self._remap_key(name)
@@ -926,6 +955,7 @@ class Node:
             other = self.target if self.mode == Mode.CONTROLLING else self.controller
             settings = {k: getattr(self.cfg, k) for k in list(SETTINGS_LIVE) + list(SETTINGS_RESTART)
                         if k != "password"}
+            settings["shortcuts"] = self.shortcut_style
             return {
                 "self": self.id, "mode": status,
                 "other": self.machine_meta.get(other, {}).get("name") if other else None,
@@ -942,6 +972,8 @@ class Node:
     def ui_update_settings(self, changes: dict) -> bool:
         """Apply settings from the UI. Returns True if a restart is needed."""
         restart = False
+        if "shortcuts" in changes:
+            self.set_shortcut_style(str(changes["shortcuts"]))
         with self._lock:
             for key, value in changes.items():
                 kind = SETTINGS_LIVE.get(key) or SETTINGS_RESTART.get(key)

@@ -19,7 +19,8 @@ log = logging.getLogger("opensharemouse.dummy")
 class DummyBackend(Backend):
     os_name = "dummy"
 
-    def __init__(self, screens: Optional[list[Rect]] = None):
+    def __init__(self, screens: Optional[list[Rect]] = None, os_name: str = "dummy"):
+        self.os_name = os_name
         self._screens = screens or [Rect(0, 0, 1920, 1080)]
         self.handler: Optional[InputHandler] = None
         self.events: list[tuple] = []

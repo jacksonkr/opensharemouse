@@ -13,7 +13,7 @@ text as if it were one machine.
 - **Display Manager**: every computer's monitors on one canvas; drag them to match your desk.
   The pointer crosses only where displays touch. The layout is shared, so you can edit it on any computer.
 - Pointer moves seamlessly across screen edges, including between more than two computers
-- Keyboard follows the pointer, including shortcuts; Ctrl ⇄ Cmd swap between PC and Mac (on by default)
+- Keyboard follows the pointer. Shortcut style setting: **System / OS defaults** (each computer keeps its own shortcuts), **All Windows** (Ctrl+C everywhere) or **All macOS** (Cmd+C everywhere)
 - Text clipboard shared automatically (copy on one, paste on the other)
 - Automatic discovery on the local network, or fixed IP addresses
 - Every computer can control every other: just use whichever mouse is at hand
@@ -80,7 +80,7 @@ Edges snap together; the pointer only crosses where displays touch. The layout
 is shared with all connected computers.
 
 **Settings** (bottom left of the Display Manager) has the preferences:
-switching (corners, require a key to switch), clipboard, Ctrl ⇄ Cmd swap,
+switching (corners, require a key to switch), clipboard, keyboard shortcut style,
 password and ports, fixed IP addresses, panic key, scroll/pointer speed.
 
 If the computers don't find each other (some routers block broadcasts), add the

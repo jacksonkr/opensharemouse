@@ -272,3 +272,45 @@ def test_switch_modifier_and_corners(pair):
     a.cfg.prevent_corners = True
     assert a.on_mouse_move(1919, 5, 0, 0) is False      # in the corner
     assert a.on_mouse_move(1919, 500, 0, 0) is True
+
+
+@pytest.mark.parametrize("style, pc_to_mac, mac_to_pc", [
+    ("system", "ctrl_l", "meta_l"),    # no translation: each OS keeps its own keys
+    ("windows", "meta_l", "meta_l"),   # Ctrl+C copies on the Mac; PC untouched
+    ("macos", "ctrl_l", "ctrl_l"),     # Cmd+C copies on the PC; Mac untouched
+])
+def test_shortcut_styles(style, pc_to_mac, mac_to_pc):
+    mac = Node(Config(id="bbbb", name="Mac", password="pw", port=0, discovery=False),
+               DummyBackend(os_name="macos"))
+    mac.start()
+    pc = Node(Config(id="aaaa", name="PC", password="pw", port=0, discovery=False,
+                     peers=[f"127.0.0.1:{mac.listen_port}"]),
+              DummyBackend(os_name="windows"))
+    pc.start()
+    try:
+        connect(pc, mac)
+        arrange(pc, [mac], {"aaaa": [0, 0], "bbbb": [1920, 0]})
+        assert pc.shortcut_style == "system"          # the default
+        # the setting is shared: changed on the Mac, it reaches the PC
+        mac.ui_update_settings({"shortcuts": style})
+        assert wait_for(lambda: pc.shortcut_style == style)
+
+        # PC keyboard drives the Mac: press Ctrl
+        pc.on_mouse_move(1919, 500, 0, 0)
+        assert wait_for(lambda: mac.mode == Mode.CONTROLLED)
+        pc.on_key("ctrl_l", True)
+        assert wait_for(lambda: any(e[0] == "key" and e[2] for e in mac.backend.events))
+        assert [e for e in mac.backend.events if e[0] == "key"][0] == ("key", pc_to_mac, True)
+        pc.on_key("ctrl_l", False)
+        pc.go_home()
+        assert wait_for(lambda: mac.mode == Mode.LOCAL)
+
+        # Mac keyboard drives the PC: press Cmd
+        mac.on_mouse_move(0, 500, 0, 0)
+        assert wait_for(lambda: pc.mode == Mode.CONTROLLED)
+        mac.on_key("meta_l", True)
+        assert wait_for(lambda: any(e[0] == "key" for e in pc.backend.events))
+        assert [e for e in pc.backend.events if e[0] == "key"][0] == ("key", mac_to_pc, True)
+    finally:
+        pc.stop()
+        mac.stop()

@@ -150,8 +150,19 @@
           <div class="row soon"><input type="checkbox" disabled> Allow Drag &amp; Drop (files)</div>
           <div class="row"><input type="checkbox" id="s_clipboard" data-key="clipboard">
             <label for="s_clipboard">Share clipboard text automatically</label></div>
-          <div class="row"><input type="checkbox" id="s_swap" data-key="swap_ctrl_cmd">
-            <label for="s_swap">Ctrl on a PC acts as Cmd on a Mac (and back)</label></div>
+        </fieldset>
+        <fieldset><legend>Keyboard shortcuts</legend>
+          <div class="row"><input type="radio" name="shortcuts" id="sc_system" value="system">
+            <label for="sc_system"><b>System / OS defaults</b> – each computer uses its own shortcuts
+              (Cmd+C on a Mac, Ctrl+C on Windows)</label></div>
+          <div class="row"><input type="radio" name="shortcuts" id="sc_windows" value="windows">
+            <label for="sc_windows"><b>All Windows</b> – Ctrl+C, Ctrl+V … everywhere
+              (Ctrl acts as Cmd on Macs)</label></div>
+          <div class="row"><input type="radio" name="shortcuts" id="sc_macos" value="macos">
+            <label for="sc_macos"><b>All macOS</b> – Cmd+C, Cmd+V … everywhere
+              (Cmd / Win key acts as Ctrl on PCs)</label></div>
+          <div class="note">Applies when one computer's keyboard controls another. Shared with all
+            connected computers.</div>
         </fieldset>
         <fieldset class="soon-set"><legend>Sync remote events on this computer</legend>
           <div class="row soon"><input type="checkbox" disabled> Shutdown</div>
@@ -411,6 +422,7 @@ function openPrefs() {
     const v = st[el.dataset.key];
     if (el.type === "checkbox") el.checked = !!v; else el.value = v;
   });
+  ($("#sc_" + st.shortcuts) || $("#sc_system")).checked = true;
   $("#s_mod_on").checked = !!st.switch_modifier;
   $("#s_mod").value = st.switch_modifier || "ctrl";
   const panic = $("#s_panic");
@@ -475,6 +487,7 @@ $("#prefsOk").onclick = async () => {
   });
   settings.switch_modifier = $("#s_mod_on").checked ? $("#s_mod").value : "";
   settings.panic_key = $("#s_panic").value;
+  settings.shortcuts = ($("input[name=shortcuts]:checked") || {}).value || "system";
   if ($("#s_password").value) settings.password = $("#s_password").value;
   const r = await api("/api/settings", { settings, peers });
   await refresh(true);

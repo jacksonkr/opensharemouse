@@ -63,7 +63,7 @@ class Config:
     clipboard_max_bytes: int = 8 * 1024 * 1024
 
     # keyboard / mouse
-    swap_ctrl_cmd: bool = True          # Ctrl on a PC acts as Cmd on a Mac (and back)
+    # (keyboard shortcut style is shared between machines: layout["shortcuts"])
     mouse_speed: float = 1.0            # multiplier for incoming mouse movement
     scroll_speed: float = 1.0           # multiplier for incoming scrolling
     invert_scroll: bool = False         # flip incoming scroll direction
@@ -80,12 +80,16 @@ class Config:
         return json.dumps(asdict(self), indent=2)
 
 
+# settings from older versions, dropped silently
+OBSOLETE_KEYS = {"swap_ctrl_cmd", "return_hotkey"}
+
+
 def load(path: Path) -> tuple[Config, bool]:
     """Load config, creating defaults if missing. Returns (config, created)."""
     if path.exists():
         data = json.loads(path.read_text(encoding="utf-8"))
         known = {f for f in Config.__dataclass_fields__}
-        unknown = set(data) - known
+        unknown = set(data) - known - OBSOLETE_KEYS
         if unknown:
             print(f"warning: ignoring unknown config keys: {', '.join(sorted(unknown))}",
                   file=sys.stderr)
