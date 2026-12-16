@@ -222,12 +222,16 @@
           <label for="s_invert">Invert scroll direction</label></div>
         <div class="row"><input type="checkbox" id="s_hide" data-key="hide_cursor">
           <label for="s_hide">Hide this computer's pointer while it is on another computer</label></div>
+        <div class="row"><input type="checkbox" id="s_autorestart" data-key="auto_restart_on_update">
+          <label for="s_autorestart">Restart automatically when OpenShareMouse is updated</label></div>
+        <div class="row"><button class="restartBtn">Restart OpenShareMouse</button></div>
       </div>
     </div>
     <div class="prefs-foot">
       <button id="prefsToDm">Display Manager</button>
       <span class="grow"></span>
       <span class="msg" id="prefsMsg"></span>
+      <button class="restartBtn" id="restartNow" style="display:none">Restart now</button>
       <button class="primary" id="prefsOk">OK</button>
       <button id="prefsCancel">Cancel</button>
     </div>
@@ -248,6 +252,8 @@ async function api(path, body) {
     opt.body = JSON.stringify(body);
   }
   const r = await fetch(path, opt);
+  // OpenShareMouse restarted: this page's access token is stale, load a fresh page
+  if (r.status === 403 && !dirty) { location.reload(); }
   if (!r.ok) throw new Error(path + ": " + r.status);
   return r.json();
 }
@@ -434,6 +440,7 @@ function openPrefs() {
   $("#newPeerPort").value = st.port;
   peers = state.peers.slice();
   $("#prefsMsg").textContent = "";
+  $("#restartNow").style.display = "none";
   updateLabels();
   renderClients();
   $("#prefsModal").classList.add("open");
@@ -492,11 +499,21 @@ $("#prefsOk").onclick = async () => {
   const r = await api("/api/settings", { settings, peers });
   await refresh(true);
   if (r.restart) {
-    $("#prefsMsg").textContent = "Saved. Restart OpenShareMouse to apply network changes.";
+    $("#prefsMsg").textContent = "Saved. Restart to apply these changes.";
+    $("#restartNow").style.display = "";
   } else {
     closePrefs();
   }
 };
+$$(".restartBtn").forEach(b => b.onclick = async () => {
+  $("#prefsMsg").textContent = "Restarting…";
+  try { await api("/api/restart", {}); } catch (e) { /* it's going down */ }
+  // poll until the new instance answers, then load its fresh page
+  const wait = setInterval(async () => {
+    try { const r = await fetch("/", { cache: "no-store" }); if (r.ok) { clearInterval(wait); location.reload(); } }
+    catch (e) { /* still restarting */ }
+  }, 1000);
+});
 $("#prefsCancel").onclick = closePrefs;
 $("#closePrefs").onclick = closePrefs;
 $("#prefsToDm").onclick = closePrefs;

@@ -40,8 +40,9 @@ def local_ips() -> list:
 
 
 class UIServer:
-    def __init__(self, node: "Node", port: int):
+    def __init__(self, node: "Node", port: int, on_restart=None):
         self.node = node
+        self.on_restart = on_restart
         self.port = port
         self.token = secrets.token_urlsafe(24)
         self._httpd: Optional[ThreadingHTTPServer] = None
@@ -110,6 +111,10 @@ class UIServer:
                 if self.path == "/api/forget":
                     node.forget_machine(str(body.get("id", "")))
                     return self._reply(200, {"ok": True})
+                if self.path == "/api/restart" and server.on_restart:
+                    self._reply(200, {"ok": True})
+                    threading.Timer(0.3, server.on_restart).start()
+                    return
                 if self.path == "/api/home":
                     node.go_home()
                     return self._reply(200, {"ok": True})

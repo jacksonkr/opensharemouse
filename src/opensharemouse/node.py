@@ -55,12 +55,16 @@ SETTINGS_LIVE = {  # settings the UI may change, applied immediately
     "clipboard": bool, "mouse_speed": float,
     "scroll_speed": float, "invert_scroll": bool, "hide_cursor": bool,
     "prevent_corners": bool, "corner_size": int, "switch_modifier": str,
-    "panic_key": str, "panic_double_press": bool,
+    "panic_key": str, "panic_double_press": bool, "auto_restart_on_update": bool,
 }
 SETTINGS_RESTART = {  # need a restart to take effect
     "name": str, "password": str, "port": int, "discovery": bool, "ui_port": int,
 }
 SHORTCUT_STYLES = ("system", "windows", "macos")
+
+
+class PortInUse(RuntimeError):
+    """Our TCP port is taken - usually another copy of OpenShareMouse."""
 
 
 class Mode(Enum):
@@ -159,11 +163,16 @@ class Node:
             self._listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         else:
             self._listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            self._listen_sock.bind(("0.0.0.0", self.cfg.port))
-        except OSError as e:
-            raise RuntimeError(f"Cannot listen on TCP port {self.cfg.port}: {e}. "
-                               "Is another copy of OpenShareMouse already running?")
+        deadline = time.monotonic() + 5  # after a restart the old process may still be exiting
+        while True:
+            try:
+                self._listen_sock.bind(("0.0.0.0", self.cfg.port))
+                break
+            except OSError as e:
+                if time.monotonic() > deadline:
+                    self._listen_sock.close()
+                    raise PortInUse(f"Cannot listen on TCP port {self.cfg.port}: {e}") from e
+                time.sleep(0.25)
         self._listen_sock.listen(8)
         self.listen_port = self._listen_sock.getsockname()[1]
 

@@ -1,27 +1,36 @@
-"""Command line entry point."""
+"""Entry point: runs OpenShareMouse as an app (tray / Dock icon) or from a terminal."""
 
 from __future__ import annotations
 
 import argparse
 import getpass
 import logging
+import logging.handlers
+import os
 import signal
+import subprocess
 import sys
 import threading
+import urllib.request
+import webbrowser
 from pathlib import Path
 
 from . import __version__
 from . import config as cfgmod
+
+log = logging.getLogger("opensharemouse")
+
+UPDATE_CHECK = 2.0  # seconds between checks for updated program files
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="opensharemouse",
         description="Share one mouse, keyboard and clipboard between computers on your network.",
-        epilog="Example:\n"
-               "  opensharemouse --password 'correct horse' --save --ui\n"
-               "Run it on every computer with the same password, then arrange the\n"
-               "displays in the Display Manager that --ui opens in your browser.",
+        epilog="First time on each computer:\n"
+               "  opensharemouse --password 'correct horse' --install\n"
+               "That saves the password, adds OpenShareMouse to the Start Menu / Applications,\n"
+               "starts it at login and launches it. Everything else is in the settings page.",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", type=Path, help="config file (default: per-user app data folder)")
     p.add_argument("--name", help="this computer's name as shown to others")
@@ -37,6 +46,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-clipboard", action="store_true", help="don't share the clipboard")
     p.add_argument("--save", action="store_true", help="write the given options to the config file")
     p.add_argument("--show-config", action="store_true", help="print config path and contents, then exit")
+    p.add_argument("--install", action="store_true",
+                   help="add OpenShareMouse to the Start Menu / Applications, start it at login, "
+                        "and launch it")
+    p.add_argument("--no-login-start", action="store_true", help="with --install: don't start at login")
+    p.add_argument("--uninstall", action="store_true", help="remove what --install added")
+    p.add_argument("--no-tray", action="store_true", help="no tray / Dock icon (console only)")
     p.add_argument("--backend", default="auto", choices=["auto", "windows", "macos", "dummy"],
                    help=argparse.SUPPRESS)
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
@@ -44,15 +59,77 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv: list[str] | None = None) -> int:
+def _setup_logging(verbose: bool, log_file: Path) -> None:
+    root = logging.getLogger()
+    root.setLevel(logging.DEBUG if verbose else logging.INFO)
+    fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%H:%M:%S")
+    if sys.stderr is not None:  # not under pythonw
+        h = logging.StreamHandler()
+        h.setFormatter(fmt)
+        root.addHandler(h)
+    try:
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        fh = logging.handlers.RotatingFileHandler(log_file, maxBytes=1_000_000, backupCount=2,
+                                                  encoding="utf-8")
+        fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s"))
+        root.addHandler(fh)
+    except OSError:
+        pass
+
+
+def _code_signature() -> tuple:
+    pkg = Path(__file__).resolve().parent
+    out = []
+    for p in pkg.rglob("*"):
+        if p.suffix in (".py", ".html") and "__pycache__" not in p.parts:
+            try:
+                out.append((str(p.relative_to(pkg)), p.stat().st_mtime_ns))
+            except OSError:
+                pass
+    return tuple(sorted(out))
+
+
+def _relaunch_args(args: argparse.Namespace, path: Path) -> list:
+    """Settings live in the config file, so a restart only needs to know where it is."""
+    out = [sys.executable, "-m", "opensharemouse", "--config", str(path)]
+    if args.verbose:
+        out.append("-v")
+    if args.no_tray:
+        out.append("--no-tray")
+    if args.backend != "auto":
+        out += ["--backend", args.backend]
+    return out
+
+
+def _relaunch(argv: list) -> None:
+    log.info("Restarting")
+    logging.shutdown()
+    if sys.platform == "win32":
+        subprocess.Popen(argv, close_fds=True)
+    else:
+        os.execv(argv[0], argv)  # same process: keeps macOS permissions
+
+
+def _existing_instance(url: str) -> bool:
+    try:
+        with urllib.request.urlopen(url, timeout=2) as r:
+            return r.status == 200
+    except OSError:
+        return False
+
+
+def main(argv: list | None = None) -> int:
     args = build_parser().parse_args(argv)
-    logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
-                        format="%(asctime)s %(levelname)-7s %(message)s", datefmt="%H:%M:%S")
-    log = logging.getLogger("opensharemouse")
+    path = (args.config or (cfgmod.default_config_dir() / "config.json")).resolve()
+    _setup_logging(args.verbose, path.parent / "opensharemouse.log")
 
-    path = args.config or (cfgmod.default_config_dir() / "config.json")
+    if args.uninstall:
+        from .installer import uninstall
+        for line in uninstall() or ["Nothing to remove"]:
+            print("Removed:", line)
+        return 0
+
     cfg, created = cfgmod.load(path)
-
     if args.name:
         cfg.name = args.name
     if args.password:
@@ -72,7 +149,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if not cfg.password:
-        if sys.stdin.isatty():
+        if sys.stdin is not None and sys.stdin.isatty():
             print("Choose a password. Use the same one on every computer you want to link.")
             pw = getpass.getpass("Password: ")
             if not pw or pw != getpass.getpass("Again: "):
@@ -81,16 +158,41 @@ def main(argv: list[str] | None = None) -> int:
             cfg.password = pw
             args.save = True
         else:
-            print("No password set. Run once with --password ... --save", file=sys.stderr)
+            from .shell import notify_user
+            notify_user("OpenShareMouse needs a password",
+                        "Run once from a terminal:  opensharemouse --password ... --install")
             return 2
 
-    if args.save or created:
+    if args.save or created or args.install:
         cfgmod.save(cfg, path)
         log.info("Saved settings to %s", path)
 
-    from .node import Node
-    from .platform import create_backend
+    ui_port = cfg.ui_port or cfg.port + 2
+    ui_url = f"http://127.0.0.1:{ui_port}/"
 
+    if args.install:
+        from .installer import install
+        for line in install(path, start_at_login=not args.no_login_start):
+            print(line)
+        if _existing_instance(ui_url):
+            print("OpenShareMouse is already running; restart it from its tray / Dock menu "
+                  "to switch to the installed app.")
+            return 0
+        print("Starting OpenShareMouse…")
+        if sys.platform == "darwin":
+            from .installer import _mac_paths
+            subprocess.Popen(["/usr/bin/open", "-a", str(_mac_paths()[0])])
+        else:
+            pythonw = Path(sys.executable).with_name("pythonw.exe")
+            exe = str(pythonw if pythonw.exists() else sys.executable)
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0)
+            subprocess.Popen([exe, "-m", "opensharemouse", "--config", str(path), "--ui"],
+                             creationflags=flags, close_fds=True)
+        return 0
+
+    from .node import Node, PortInUse
+    from .platform import create_backend
+    from .shell import create_shell, notify_user
     from .ui import UIServer
 
     save_lock = threading.Lock()
@@ -99,36 +201,85 @@ def main(argv: list[str] | None = None) -> int:
         with save_lock:
             cfgmod.save(cfg, path)
 
-    backend = create_backend(args.backend)
-    node = Node(cfg, backend, save_config=save_config)
+    done = threading.Event()
+    restart = threading.Event()
+
+    def request_restart() -> None:
+        restart.set()
+        done.set()
+
     try:
+        backend = create_backend(args.backend)
+        node = Node(cfg, backend, save_config=save_config)
         node.start()
+    except PortInUse:
+        if _existing_instance(ui_url):
+            log.info("OpenShareMouse is already running; opening its settings page")
+            webbrowser.open(ui_url)
+            return 0
+        notify_user("OpenShareMouse can't start",
+                    f"TCP port {cfg.port} is in use by another program.")
+        return 1
     except RuntimeError as e:
         log.error("%s", e)
+        notify_user("OpenShareMouse can't start", str(e))
         return 1
 
-    ui = UIServer(node, cfg.ui_port or node.listen_port + 2)
+    ui = UIServer(node, ui_port, on_restart=request_restart)
     ui.start()
     log.info("Display Manager & settings: %s", ui.url)
     if args.ui:
-        import webbrowser
         webbrowser.open(ui.url)
     panic = cfg.panic_key.upper() + (" twice" if cfg.panic_double_press else "")
     log.info("Panic key: press %s to bring the pointer back to this computer", panic)
-    log.info("Running. Press Ctrl+C here to quit.")
 
-    done = threading.Event()
+    # restart automatically when the program files change (e.g. after an update)
+    def watch_updates() -> None:
+        sig = _code_signature()
+        pending = None
+        while not done.wait(UPDATE_CHECK):
+            now = _code_signature()
+            if now == sig:
+                pending = None
+                continue
+            if now != pending:      # still being written; wait until it settles
+                pending = now
+                continue
+            if cfg.auto_restart_on_update:
+                log.info("OpenShareMouse was updated")
+                request_restart()
+                return
+            sig = now
+
+    threading.Thread(target=watch_updates, daemon=True, name="osm-update").start()
+
+    def status() -> tuple:
+        names = [c.peer.name for c in list(node.conns.values())]
+        if names:
+            text = "OpenShareMouse – connected to " + ", ".join(sorted(names))
+            state = "connected"
+        else:
+            text = "OpenShareMouse – looking for other computers…"
+            state = "connecting"
+        return state, text
+
+    shell = create_shell("none" if args.no_tray else "auto", path.parent / "icons",
+                         status=status, open_ui=lambda: webbrowser.open(ui.url),
+                         go_home=node.go_home, restart=request_restart, quit=done.set)
 
     def _quit(*_):
         done.set()
 
     signal.signal(signal.SIGINT, _quit)
     signal.signal(signal.SIGTERM, _quit)
+    if sys.stderr is not None:
+        log.info("Running. Press Ctrl+C here to quit.")
     try:
-        while not done.wait(0.5):
-            pass
+        shell.run(done)
     finally:
         log.info("Shutting down")
         ui.stop()
         node.stop()
+    if restart.is_set():
+        _relaunch(_relaunch_args(args, path))
     return 0

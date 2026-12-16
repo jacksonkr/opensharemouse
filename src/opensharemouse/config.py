@@ -76,6 +76,9 @@ class Config:
     # settings page (served on 127.0.0.1 only); 0 = port + 2
     ui_port: int = 0
 
+    # restart by itself when the program files are updated
+    auto_restart_on_update: bool = True
+
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2)
 

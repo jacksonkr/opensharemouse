@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import subprocess
 import threading
 import time
 from typing import Optional
@@ -72,12 +73,24 @@ WIN_UNITS_PER_PIXEL = 2.5      # trackpad pixels
 PIXELS_PER_WIN_UNIT = 0.4      # injected: one notch = 48 px
 
 
-def _check_accessibility() -> bool:
+def _check_accessibility(prompt: bool) -> bool:
     try:
         from ApplicationServices import AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt
-        return bool(AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: True}))
+        return bool(AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: prompt}))
     except Exception:  # older pyobjc
         return True
+
+
+def _permissions_ok(prompt: bool) -> bool:
+    """Accessibility (to inject input) and Input Monitoring (to watch it)."""
+    ax = _check_accessibility(prompt)
+    try:
+        listen = bool(Quartz.CGPreflightListenEventAccess())
+        if prompt and not listen:
+            Quartz.CGRequestListenEventAccess()
+    except AttributeError:  # older macOS / pyobjc
+        listen = True
+    return ax and listen
 
 
 class MacBackend(Backend):
@@ -108,16 +121,32 @@ class MacBackend(Backend):
     # -- lifecycle ---------------------------------------------------------
     def start(self, handler: InputHandler) -> None:
         self.handler = handler
-        if not _check_accessibility():
-            raise RuntimeError(
-                "OpenShareMouse needs Accessibility permission. Open System Settings > "
-                "Privacy & Security > Accessibility, enable the app you launched this from "
-                "(e.g. Terminal), then start it again.")
-        self._thread = threading.Thread(target=self._run, name="osm-tap", daemon=True)
-        self._thread.start()
-        self._ready.wait(5)
-        if self._error:
-            raise RuntimeError(self._error)
+        if not _permissions_ok(prompt=True):
+            from ..shell import notify_user
+            notify_user(
+                "OpenShareMouse needs permission",
+                "In System Settings > Privacy & Security, turn on OpenShareMouse under both "
+                "Accessibility and Input Monitoring. OpenShareMouse continues by itself once "
+                "both are on.")
+            subprocess.Popen(["/usr/bin/open", "x-apple.systempreferences:"
+                              "com.apple.preference.security?Privacy_Accessibility"])
+            log.warning("Waiting for Accessibility and Input Monitoring permission…")
+            deadline = time.monotonic() + 30 * 60
+            while not _permissions_ok(prompt=False):
+                if time.monotonic() > deadline:
+                    raise RuntimeError("Permissions were not granted; quitting.")
+                time.sleep(1)
+            log.info("Permissions granted")
+        for attempt in range(6):
+            self._error = None
+            self._ready.clear()
+            self._thread = threading.Thread(target=self._run, name="osm-tap", daemon=True)
+            self._thread.start()
+            self._ready.wait(5)
+            if not self._error:
+                return
+            time.sleep(0.5)
+        raise RuntimeError(self._error)
 
     def stop(self) -> None:
         if self._capturing:
@@ -132,9 +161,9 @@ class MacBackend(Backend):
                                       Quartz.kCGEventTapOptionDefault, _MASK, self._tap_cb, None)
         if tap is None:
             self._error = (
-                "Could not watch the keyboard and mouse. Open System Settings > Privacy & "
-                "Security > Input Monitoring (and Accessibility), enable the app you launched "
-                "this from (e.g. Terminal), then quit and restart it.")
+                "Could not watch the keyboard and mouse. In System Settings > Privacy & "
+                "Security, turn on OpenShareMouse (or the Terminal you started it from) under "
+                "Input Monitoring and Accessibility, then start it again.")
             self._ready.set()
             return
         self._tap = tap
