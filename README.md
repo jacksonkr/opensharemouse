@@ -25,7 +25,7 @@ text as if it were one machine.
 
 ## Install
 
-Requires Python 3.10+ on each computer.
+Requires Python 3.9+ on each computer (the one built into macOS works).
 
 ### Windows
 
