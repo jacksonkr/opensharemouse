@@ -5,7 +5,10 @@ and macOS computers on the same network. Move the pointer off the edge of one
 screen and it appears on the other computer; type, click, scroll and copy/paste
 text as if it were one machine.
 
-> Status: **0.2 – early**. Mouse, keyboard and text clipboard work. File
+A free alternative to commercial tools such as ShareMouse or Synergy. Not
+affiliated with or endorsed by them.
+
+> Status: **0.3 – early**. Mouse, keyboard and text clipboard work. File
 > copy/paste and drag & drop between computers are next on the roadmap.
 
 ## Features
@@ -13,7 +16,14 @@ text as if it were one machine.
 - **Display Manager**: every computer's monitors on one canvas; drag them to match your desk.
   The pointer crosses only where displays touch. The layout is shared, so you can edit it on any computer.
 - Pointer moves seamlessly across screen edges, including between more than two computers
-- Keyboard follows the pointer. Shortcut style setting: **System / OS defaults** (each computer keeps its own shortcuts), **All Windows** (Ctrl+C everywhere) or **All macOS** (Cmd+C everywhere)
+- Keyboard follows the pointer. Shortcut style setting:
+  - **System / OS defaults**: each computer keeps its own shortcuts and modifier keys keep their
+    position. With a PC keyboard on a Mac, Alt is Cmd and Win/Start is Option (Alt+C copies);
+    with a Mac keyboard on a PC, Cmd is Alt and Option is Win
+  - **All Windows**: Ctrl+C everywhere
+  - **All macOS**: Cmd+C everywhere
+- Status icon in the Windows tray / macOS Dock: green check when connected, radio waves while
+  connecting; its menu opens the Display Manager, brings the pointer home, restarts or quits
 - Text clipboard shared automatically (copy on one, paste on the other)
 - Automatic discovery on the local network, or fixed IP addresses
 - Every computer can control every other: just use whichever mouse is at hand
@@ -32,7 +42,7 @@ Requires Python 3.9+ on each computer (the one built into macOS works).
 ### Windows
 
 ```powershell
-git clone https://github.com/<you>/opensharemouse
+git clone https://github.com/jacksonkr/opensharemouse
 cd opensharemouse
 python -m venv .venv
 .venv\Scripts\pip install -e .
@@ -47,34 +57,34 @@ OpenShareMouse itself must run as administrator; Windows blocks that otherwise.
 ### macOS
 
 ```bash
-git clone https://github.com/<you>/opensharemouse
+git clone https://github.com/jacksonkr/opensharemouse
 cd opensharemouse
 python3 -m venv .venv
 .venv/bin/pip install -e .
 ```
 
-macOS needs two permissions for the app you start it from (Terminal, iTerm, …):
-
-1. **System Settings → Privacy & Security → Accessibility** – enable Terminal
-2. **System Settings → Privacy & Security → Input Monitoring** – enable Terminal
-
-Quit and reopen Terminal after granting them. Also allow incoming connections
-if the macOS firewall asks.
+macOS needs two permissions: **System Settings → Privacy & Security →
+Accessibility** and **→ Input Monitoring**. Turn them on for **OpenShareMouse**
+(after `--install`) or for the terminal you run it from. OpenShareMouse asks
+for them and continues by itself once they're on. Also allow incoming
+connections if the macOS firewall asks.
 
 ## Run
 
 Pick a password and use the **same one on every computer**:
 
 ```bash
-opensharemouse --password "pick-something" --save --ui
+opensharemouse --password "pick-something" --install
 ```
 
-`--save` stores the settings, so next time just run `opensharemouse` (add
-`--ui` to open the settings page). The computers find each other on the local
-network; the log shows when they connect.
+This saves the password, adds OpenShareMouse to the Start Menu (Windows) or
+`~/Applications` (macOS), starts it at login, and launches it without a
+console window. `opensharemouse --uninstall` removes the shortcuts again.
+(To run it in a terminal instead: `opensharemouse --password ... --save --ui`.)
 
-Then arrange the displays: `--ui` opens the **Display Manager** in your
-browser (also at `http://127.0.0.1:24852/` while OpenShareMouse runs). Drag a
+The computers find each other on the local network; the tray / Dock icon turns
+green when they connect. Clicking the icon opens the **Display Manager** in
+your browser (also at `http://127.0.0.1:24852/` while OpenShareMouse runs). Drag a
 computer's group of displays to where it sits on your desk, then press **OK**.
 Edges snap together; the pointer only crosses where displays touch. The layout
 is shared with all connected computers.
@@ -82,6 +92,8 @@ is shared with all connected computers.
 **Settings** (bottom left of the Display Manager) has the preferences:
 switching (corners, require a key to switch), clipboard, keyboard shortcut style,
 password and ports, fixed IP addresses, panic key, scroll/pointer speed.
+Settings that need a restart offer a **Restart now** button; OpenShareMouse
+also restarts by itself when its program files are updated (e.g. `git pull`).
 
 If the computers don't find each other (some routers block broadcasts), add the
 other computer's IP address under **Settings → Clients**, or:
@@ -130,9 +142,10 @@ backend, so they never touch your real mouse or keyboard.
 - [x] Display Manager with shared layout and settings page
 - [ ] Copy/paste files between computers
 - [ ] Drag & drop files across screens
-- [ ] Tray / menu bar app and installers
+- [x] Tray / Dock status icon, start at login
+- [ ] Signed, standalone Windows and macOS apps
 - [ ] Linux
 
 ## License
 
-MIT
+[MIT](LICENSE): free to use, modify and share.
