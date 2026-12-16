@@ -45,19 +45,36 @@ class Config:
     discovery: bool = True              # find peers on the LAN automatically
     peers: list[str] = field(default_factory=list)   # fixed "host" or "host:port"
 
-    # screen layout: side of *this* screen -> peer name, e.g. {"right": "MacBook"}
-    layout: dict[str, str] = field(default_factory=dict)
+    # Shared monitor layout, edited in the Display Manager and synced between
+    # machines: {"name", "version", "by", "pos": {machine id: [x, y]}}
+    layout: dict = field(default_factory=lambda: {"name": "My layout", "version": 0,
+                                                  "by": "", "pos": {}})
+    # Machines seen before (so the Display Manager can show them while offline):
+    # {machine id: {"name", "os", "screens": [[x, y, w, h], ...]}}
+    machines: dict = field(default_factory=dict)
 
-    # behaviour
+    # switching
+    prevent_corners: bool = False       # don't switch near display corners
+    corner_size: int = 20               # ...within this many pixels of a corner
+    switch_modifier: str = ""           # only switch while this key is held: ctrl/alt/shift/meta
+
+    # exchange
     clipboard: bool = True              # share copied text
     clipboard_max_bytes: int = 8 * 1024 * 1024
+
+    # keyboard / mouse
     swap_ctrl_cmd: bool = True          # Ctrl on a PC acts as Cmd on a Mac (and back)
     mouse_speed: float = 1.0            # multiplier for incoming mouse movement
     scroll_speed: float = 1.0           # multiplier for incoming scrolling
     invert_scroll: bool = False         # flip incoming scroll direction
     hide_cursor: bool = True            # hide the local pointer while it's on another screen
-    corner_size: int = 0                # px near screen corners that won't switch screens
-    return_hotkey: str = "ctrl+alt+escape"  # always brings the pointer back home
+
+    # panic key: brings the pointer back to this computer
+    panic_key: str = "escape"           # a key, or a combination like "ctrl+alt+escape"
+    panic_double_press: bool = True     # require pressing it twice quickly
+
+    # settings page (served on 127.0.0.1 only); 0 = port + 2
+    ui_port: int = 0
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2)
@@ -73,6 +90,9 @@ def load(path: Path) -> tuple[Config, bool]:
             print(f"warning: ignoring unknown config keys: {', '.join(sorted(unknown))}",
                   file=sys.stderr)
         cfg = Config(**{k: v for k, v in data.items() if k in known})
+        if not (isinstance(cfg.layout, dict) and isinstance(cfg.layout.get("pos"), dict)):
+            # pre-0.2 "side -> name" layouts are replaced by the Display Manager
+            cfg.layout = Config().layout
         return cfg, False
     return Config(), True
 

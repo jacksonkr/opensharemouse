@@ -12,28 +12,16 @@ from pathlib import Path
 
 from . import __version__
 from . import config as cfgmod
-from .geometry import SIDES
-
-
-def _parse_layout(items: list[str]) -> dict[str, str]:
-    out = {}
-    for item in items:
-        side, sep, name = item.partition("=")
-        side = side.strip().lower()
-        if not sep or side not in SIDES or not name.strip():
-            raise SystemExit(f"--layout expects SIDE=NAME with SIDE one of {', '.join(SIDES)}; "
-                             f"got {item!r}")
-        out[side] = name.strip()
-    return out
 
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="opensharemouse",
         description="Share one mouse, keyboard and clipboard between computers on your network.",
-        epilog="Example (on the PC, Mac sits to its right):\n"
-               "  opensharemouse --password 'correct horse' --layout right=MacBook --save\n"
-               "Then run it on the Mac with the same password.",
+        epilog="Example:\n"
+               "  opensharemouse --password 'correct horse' --save --ui\n"
+               "Run it on every computer with the same password, then arrange the\n"
+               "displays in the Display Manager that --ui opens in your browser.",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", type=Path, help="config file (default: per-user app data folder)")
     p.add_argument("--name", help="this computer's name as shown to others")
@@ -41,8 +29,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--peer", action="append", default=None, metavar="HOST[:PORT]",
                    help="address of another computer (repeatable); not needed when LAN "
                         "discovery works")
-    p.add_argument("--layout", action="append", default=None, metavar="SIDE=NAME",
-                   help="which side of this screen another computer is on, e.g. right=MacBook")
+    p.add_argument("--ui", action="store_true",
+                   help="open the Display Manager / settings page in the browser")
     p.add_argument("--port", type=int, help=f"TCP port (default {cfgmod.DEFAULT_PORT}; "
                                             "UDP discovery uses PORT+1)")
     p.add_argument("--no-discovery", action="store_true", help="don't search the LAN")
@@ -71,8 +59,6 @@ def main(argv: list[str] | None = None) -> int:
         cfg.password = args.password
     if args.peer is not None:
         cfg.peers = args.peer
-    if args.layout is not None:
-        cfg.layout = _parse_layout(args.layout)
     if args.port:
         cfg.port = args.port
     if args.no_discovery:
@@ -105,19 +91,30 @@ def main(argv: list[str] | None = None) -> int:
     from .node import Node
     from .platform import create_backend
 
+    from .ui import UIServer
+
+    save_lock = threading.Lock()
+
+    def save_config() -> None:
+        with save_lock:
+            cfgmod.save(cfg, path)
+
     backend = create_backend(args.backend)
-    node = Node(cfg, backend)
+    node = Node(cfg, backend, save_config=save_config)
     try:
         node.start()
     except RuntimeError as e:
         log.error("%s", e)
         return 1
 
-    if cfg.layout:
-        for side, who in cfg.layout.items():
-            log.info("Layout: %s is to the %s", who, side)
-    log.info("Emergency: press %s to bring the pointer back to this computer",
-             cfg.return_hotkey.upper())
+    ui = UIServer(node, cfg.ui_port or node.listen_port + 2)
+    ui.start()
+    log.info("Display Manager & settings: %s", ui.url)
+    if args.ui:
+        import webbrowser
+        webbrowser.open(ui.url)
+    panic = cfg.panic_key.upper() + (" twice" if cfg.panic_double_press else "")
+    log.info("Panic key: press %s to bring the pointer back to this computer", panic)
     log.info("Running. Press Ctrl+C here to quit.")
 
     done = threading.Event()
@@ -132,5 +129,6 @@ def main(argv: list[str] | None = None) -> int:
             pass
     finally:
         log.info("Shutting down")
+        ui.stop()
         node.stop()
     return 0

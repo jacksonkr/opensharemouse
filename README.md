@@ -5,12 +5,14 @@ and macOS computers on the same network. Move the pointer off the edge of one
 screen and it appears on the other computer; type, click, scroll and copy/paste
 text as if it were one machine.
 
-> Status: **0.1 – early**. Mouse, keyboard and text clipboard work. File
+> Status: **0.2 – early**. Mouse, keyboard and text clipboard work. File
 > copy/paste and drag & drop between computers are next on the roadmap.
 
 ## Features
 
-- Pointer moves seamlessly across screen edges (multi-monitor aware)
+- **Display Manager**: every computer's monitors on one canvas; drag them to match your desk.
+  The pointer crosses only where displays touch. The layout is shared, so you can edit it on any computer.
+- Pointer moves seamlessly across screen edges, including between more than two computers
 - Keyboard follows the pointer, including shortcuts; Ctrl ⇄ Cmd swap between PC and Mac (on by default)
 - Text clipboard shared automatically (copy on one, paste on the other)
 - Automatic discovery on the local network, or fixed IP addresses
@@ -21,7 +23,7 @@ text as if it were one machine.
   - automatic reconnect with backoff
   - if the link drops while you're on the other screen, your pointer comes home immediately
   - keys/buttons held on the remote side are released, so nothing gets "stuck"
-  - emergency hotkey **Ctrl+Alt+Esc** always brings the pointer back
+  - panic key: press **Esc twice** to bring the pointer back
 
 ## Install
 
@@ -61,63 +63,47 @@ if the macOS firewall asks.
 
 ## Run
 
-Pick a password and use the **same one on every computer**. Tell each machine
-where the other one sits (only one side has to; the other mirrors it).
-
-On the PC (Mac is to the right of the PC's screens):
-
-```powershell
-.venv\Scripts\opensharemouse --password "pick-something" --layout right=MacBook --save
-```
-
-On the Mac:
+Pick a password and use the **same one on every computer**:
 
 ```bash
-.venv/bin/opensharemouse --password "pick-something" --save
+opensharemouse --password "pick-something" --save --ui
 ```
 
-`--save` stores the settings, so next time just run `opensharemouse`. Names
-are the computers' host names (shown in the log on startup; change with
-`--name`). The log shows when the computers find and connect to each other.
+`--save` stores the settings, so next time just run `opensharemouse` (add
+`--ui` to open the settings page). The computers find each other on the local
+network; the log shows when they connect.
 
-If they don't find each other (some routers/networks block broadcasts), give
-one side the other's IP address:
+Then arrange the displays: `--ui` opens the **Display Manager** in your
+browser (also at `http://127.0.0.1:24852/` while OpenShareMouse runs). Drag a
+computer's group of displays to where it sits on your desk, then press **OK**.
+Edges snap together; the pointer only crosses where displays touch. The layout
+is shared with all connected computers.
+
+**Settings** (bottom left of the Display Manager) has the preferences:
+switching (corners, require a key to switch), clipboard, Ctrl ⇄ Cmd swap,
+password and ports, fixed IP addresses, panic key, scroll/pointer speed.
+
+If the computers don't find each other (some routers block broadcasts), add the
+other computer's IP address under **Settings → Clients**, or:
 
 ```bash
 opensharemouse --peer 192.168.1.20
 ```
 
-## Configuration
+## Configuration file
 
-`opensharemouse --show-config` prints the config file location and contents:
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `name` | host name | How this computer is shown to others |
-| `password` | | Shared secret; must match everywhere |
-| `port` | 24850 | TCP port (LAN discovery uses UDP 24851) |
-| `discovery` | true | Find other computers automatically |
-| `peers` | [] | Fixed addresses, `"host"` or `"host:port"` |
-| `layout` | {} | Side of this screen → computer name, e.g. `{"right": "MacBook"}` |
-| `clipboard` | true | Share copied text |
-| `swap_ctrl_cmd` | true | Ctrl on a PC acts as Cmd on a Mac and vice versa |
-| `mouse_speed` | 1.0 | Multiplier for pointer movement arriving from another computer |
-| `scroll_speed` | 1.0 | Multiplier for incoming scrolling |
-| `invert_scroll` | false | Flip incoming scroll direction |
-| `hide_cursor` | true | Hide this computer's pointer while it's on another screen |
-| `corner_size` | 0 | Pixels near screen corners that don't switch screens |
-| `return_hotkey` | ctrl+alt+escape | Brings the pointer back to this computer |
-
-Valid layout sides: `left`, `right`, `top`, `bottom`.
+`opensharemouse --show-config` prints its location and contents. Everything in
+it can be changed from the settings page; the Display Manager layout is stored
+there too.
 
 ## How it works
 
-Each computer runs the same program. When your pointer touches an edge that has
-a neighbour, the local pointer is parked and hidden, and from then on relative
+Each computer runs the same program. When your pointer touches an edge where
+another computer's display touches it in the shared layout, the local pointer is parked and hidden, and from then on relative
 mouse movement, clicks, wheel and keys are captured (and swallowed locally) and
 sent to the neighbour, which injects them as if they came from a local device.
-The receiving computer owns its pointer: when it walks back off the edge it
-entered from, it hands control back.
+The receiving computer owns its pointer: when it walks off one of its edges it
+hands the pointer back, or on to the next computer in the layout.
 
 - Windows: low-level keyboard/mouse hooks (`SetWindowsHookEx`) and `SendInput`, via ctypes.
 - macOS: a CoreGraphics event tap and `CGEventPost`, via pyobjc.
@@ -141,6 +127,7 @@ backend, so they never touch your real mouse or keyboard.
 
 - [x] Mouse and keyboard sharing, Windows ⇄ macOS
 - [x] Text clipboard
+- [x] Display Manager with shared layout and settings page
 - [ ] Copy/paste files between computers
 - [ ] Drag & drop files across screens
 - [ ] Tray / menu bar app and installers

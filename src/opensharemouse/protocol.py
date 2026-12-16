@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 from .crypto import AuthError, SessionCipher, session_ciphers
 
-PROTO_VERSION = 1
+PROTO_VERSION = 2
 APP = "opensharemouse"
 MAX_FRAME = 64 * 1024 * 1024
 HANDSHAKE_TIMEOUT = 5.0

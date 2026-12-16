@@ -19,19 +19,33 @@ def wait_for(cond, timeout=5.0):
     return False
 
 
-def make_node(name, password="pw", **kw):
+def make_node(name, password="pw", screens=None, **kw):
     cfg = Config(id=kw.pop("id"), name=name, password=password, port=0, discovery=False, **kw)
-    return Node(cfg, DummyBackend())
+    return Node(cfg, DummyBackend(screens))
+
+
+def connect(a, b):
+    assert wait_for(lambda: b.id in a.conns and a.id in b.conns)
+    # both know each other's displays
+    assert wait_for(lambda: len(a.world) == 2 and len(b.world) == 2)
+
+
+def arrange(editor, others, pos):
+    """Save a layout on `editor` and wait until every node has it."""
+    lay = editor.set_layout("test", pos)
+    for n in others:
+        assert wait_for(lambda: n.cfg.layout["version"] >= lay["version"]
+                        and n.cfg.layout["pos"] == lay["pos"])
 
 
 @pytest.fixture
 def pair():
     b = make_node("B", id="bbbb")
     b.start()
-    a = make_node("A", id="aaaa", peers=[f"127.0.0.1:{b.listen_port}"], layout={"right": "B"})
+    a = make_node("A", id="aaaa", peers=[f"127.0.0.1:{b.listen_port}"])
     a.start()
-    assert wait_for(lambda: "bbbb" in a.conns and "aaaa" in b.conns)
-    assert wait_for(lambda: a._sides.get("right") == "bbbb" and b._sides.get("left") == "aaaa")
+    connect(a, b)
+    arrange(a, [b], {"aaaa": [0, 0], "bbbb": [1920, 0]})  # B to the right of A
     yield a, b
     a.stop()
     b.stop()
@@ -72,7 +86,7 @@ def test_cross_move_type_and_return(pair):
     assert wait_for(lambda: a.mode == Mode.LOCAL)
     assert b.mode == Mode.LOCAL
     assert not a.backend.captured
-    assert a.backend.pos[0] == 1916  # 3px inside A's right edge
+    assert a.backend.pos[0] == 1917  # just inside A's right edge
     # local input flows normally again
     assert a.on_key("x", True) is False
 
@@ -96,13 +110,26 @@ def test_no_switch_while_button_held(pair):
     assert a.on_mouse_move(1919, 500, 0, 0) is True
 
 
-def test_hotkey_returns_home_and_releases_remote_keys(pair):
+def test_panic_double_esc_returns_home_and_releases_remote_keys(pair):
     a, b = pair
     a.on_mouse_move(1919, 500, 0, 0)
     assert wait_for(lambda: b.mode == Mode.CONTROLLED)
     a.on_key("ctrl_l", True)
     a.on_key("alt_l", True)
     assert wait_for(lambda: ("key", "alt_l", True) in b.backend.events)
+    # first Esc is just a key press on the remote computer
+    assert a.on_key("escape", True) is True
+    assert a.on_key("escape", False) is True
+    assert a.mode == Mode.CONTROLLING
+    # a slow second press is also just a key press
+    a._panic_last -= 1.0
+    assert a.on_key("escape", True) is True
+    # holding Esc (auto-repeat) must not count as a double press
+    assert a.on_key("escape", True) is True
+    assert a.on_key("escape", True) is True
+    assert a.mode == Mode.CONTROLLING
+    a.on_key("escape", False)
+    # a quick second press brings the pointer home
     assert a.on_key("escape", True) is True
     assert a.mode == Mode.LOCAL
     assert wait_for(lambda: b.mode == Mode.LOCAL)
@@ -177,15 +204,71 @@ def test_wrong_password_does_not_connect():
         b.stop()
 
 
-def test_default_layout_is_consistent():
+def test_default_layouts_converge():
     b = make_node("B", id="bbbb")
     b.start()
     a = make_node("A", id="aaaa", peers=[f"127.0.0.1:{b.listen_port}"])
     a.start()
     try:
-        assert wait_for(lambda: a._sides and b._sides)
-        assert a._sides == {"right": "bbbb"}
-        assert b._sides == {"left": "aaaa"}
+        connect(a, b)
+        assert wait_for(lambda: a.cfg.layout == b.cfg.layout)
+        pos = a.cfg.layout["pos"]
+        # side by side, touching, so the pointer can cross
+        assert abs(pos["aaaa"][0] - pos["bbbb"][0]) == 1920 and pos["aaaa"][1] == pos["bbbb"][1]
     finally:
         a.stop()
         b.stop()
+
+
+def test_layout_edited_on_other_machine_partial_edge(pair):
+    a, b = pair
+    # B edits the layout: B's display now sits below A, shifted right by 500px
+    arrange(b, [a], {"aaaa": [0, 0], "bbbb": [500, 1080]})
+    # the old right edge no longer leads anywhere
+    assert a.on_mouse_move(1919, 500, 0, 0) is False
+    # bottom edge where nothing is below: no switch
+    assert a.on_mouse_move(100, 1079, 0, 0) is False
+    # bottom edge above B: switch, landing at the matching spot on B's top edge
+    assert a.on_mouse_move(600, 1079, 0, 0) is True
+    assert wait_for(lambda: events(b, "move"))
+    assert events(b, "move")[0][1:] == (100, 1)
+    # going back up returns to A at the same horizontal spot
+    a.on_mouse_move(0, 0, 0, -50)
+    assert wait_for(lambda: a.mode == Mode.LOCAL)
+    assert a.backend.pos == (600, 1077)
+
+
+def test_three_computers_walk_through():
+    c = make_node("C", id="cccc")
+    c.start()
+    b = make_node("B", id="bbbb", peers=[f"127.0.0.1:{c.listen_port}"])
+    b.start()
+    a = make_node("A", id="aaaa", peers=[f"127.0.0.1:{b.listen_port}",
+                                         f"127.0.0.1:{c.listen_port}"])
+    a.start()
+    try:
+        assert wait_for(lambda: len(a.conns) == 2 and len(b.conns) == 2 and len(c.conns) == 2)
+        assert wait_for(lambda: all(len(n.world) == 3 for n in (a, b, c)))
+        arrange(a, [b, c], {"aaaa": [0, 0], "bbbb": [1920, 0], "cccc": [3840, 0]})
+        a.on_mouse_move(1919, 300, 0, 0)
+        assert wait_for(lambda: b.mode == Mode.CONTROLLED)
+        a.on_mouse_move(0, 0, 3000, 0)  # straight across B into C
+        assert wait_for(lambda: c.mode == Mode.CONTROLLED and c.controller == "aaaa")
+        assert b.mode == Mode.LOCAL and a.target == "cccc"
+        a.on_key("q", True)
+        assert wait_for(lambda: ("key", "q", True) in c.backend.events)
+        assert ("key", "q", True) not in b.backend.events
+    finally:
+        for n in (a, b, c):
+            n.stop()
+
+
+def test_switch_modifier_and_corners(pair):
+    a, _ = pair
+    a.cfg.switch_modifier = "ctrl"
+    assert a.on_mouse_move(1919, 500, 0, 0) is False
+    a.on_key("ctrl_r", True)
+    a.cfg.switch_modifier = "ctrl"
+    a.cfg.prevent_corners = True
+    assert a.on_mouse_move(1919, 5, 0, 0) is False      # in the corner
+    assert a.on_mouse_move(1919, 500, 0, 0) is True

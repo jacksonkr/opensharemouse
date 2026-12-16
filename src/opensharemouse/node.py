@@ -7,20 +7,23 @@ Every machine runs the same Node.  Roles are per-moment, not per-machine:
                  Local input is swallowed and sent over the network.
 * CONTROLLED   - another machine (controller) drives us; we inject what it sends.
 
-The machine being controlled owns its own pointer: the controller only sends
-relative movement, and the target decides when the pointer walks back off the
-edge it came in from.  That keeps both sides' screen geometry private and means
-a lost connection can never leave a pointer stuck - the controller simply gets
-its pointer back.
+Where the pointer may cross is decided by the shared layout (see layout.py):
+every machine knows every machine's monitors and where they sit on a common
+canvas.  The machine being controlled owns its own pointer: the controller only
+sends relative movement, and the target decides when the pointer walks off one
+of its edges - back to the controller, or on to a third machine.  A lost
+connection can never leave a pointer stuck: the controller simply takes its
+pointer back.
 
 Messages (dicts with "t"):
-  controller -> target : enter{side,frac} exit m{x,y} b{b,d} w{x,y} k{k,d}
-  target -> controller : leave{frac}  release
-  either way           : info{side} clip{text} ping
+  controller -> target : enter{x,y} exit m{x,y} b{b,d} w{x,y} k{k,d}
+  target -> controller : leave{to,x,y}  release
+  either way           : screens{rects} layout{layout} clip{text} ping
 """
 
 from __future__ import annotations
 
+import copy
 import logging
 import queue
 import random
@@ -28,12 +31,14 @@ import socket
 import threading
 import time
 from enum import Enum
-from typing import Callable, Optional
+from typing import Callable, Dict, List, Optional
 
 from . import geometry
+from . import layout as lay
 from .config import Config
 from .crypto import AuthError, derive_psk, group_tag
 from .discovery import Discovery
+from .geometry import Rect
 from .keymap import MODIFIERS, generic, swap_ctrl_meta
 from .platform.base import Backend
 from .protocol import Connection, ProtocolError
@@ -44,6 +49,17 @@ TAKEOVER_PX = 3          # local mouse movement that takes control back
 PING_INTERVAL = 1.0
 SCREEN_REFRESH = 2.0
 CLIPBOARD_POLL = 0.3
+DOUBLE_PRESS = 0.5       # seconds between the two presses of the panic key
+
+SETTINGS_LIVE = {  # settings the UI may change, applied immediately
+    "clipboard": bool, "swap_ctrl_cmd": bool, "mouse_speed": float,
+    "scroll_speed": float, "invert_scroll": bool, "hide_cursor": bool,
+    "prevent_corners": bool, "corner_size": int, "switch_modifier": str,
+    "panic_key": str, "panic_double_press": bool,
+}
+SETTINGS_RESTART = {  # need a restart to take effect
+    "name": str, "password": str, "port": int, "discovery": bool, "ui_port": int,
+}
 
 
 class Mode(Enum):
@@ -52,35 +68,56 @@ class Mode(Enum):
     CONTROLLED = "controlled"
 
 
-def _parse_hotkey(spec: str) -> frozenset[str]:
+def _parse_combo(spec: str) -> frozenset:
     return frozenset(generic(p.strip().lower()) for p in spec.split("+") if p.strip())
 
 
+def _rects(raw) -> List[Rect]:
+    return [Rect(*map(float, r[:4])) for r in raw or [] if len(r) >= 4 and r[2] > 0 and r[3] > 0]
+
+
 class Node:
-    def __init__(self, cfg: Config, backend: Backend, *, enable_discovery: Optional[bool] = None):
+    def __init__(self, cfg: Config, backend: Backend, *, enable_discovery: Optional[bool] = None,
+                 save_config: Optional[Callable[[], None]] = None):
         self.cfg = cfg
+        self.id = cfg.id
         self.backend = backend
         self.psk = derive_psk(cfg.password)
         self.group = group_tag(self.psk)
         self.os_name = backend.os_name
         self._discovery_enabled = cfg.discovery if enable_discovery is None else enable_discovery
+        self._save_config = save_config or (lambda: None)
 
         self._lock = threading.RLock()
         self._stop = threading.Event()
-        self._threads: list[threading.Thread] = []
+        self._threads: list = []
         self._listen_sock: Optional[socket.socket] = None
         self.listen_port: int = cfg.port
+        self.started_at = time.time()
 
         # connections
-        self.conns: dict[str, Connection] = {}
-        self.peer_claims: dict[str, str] = {}            # peer id -> side they put us on
-        self._host_peer: dict[str, str] = {}             # dial target -> peer id
-        self._dialing: set[str] = set()
-        self._next_dial: dict[str, float] = {}
-        self._dial_backoff: dict[str, float] = {}
-        self._discovered: dict[str, tuple[str, int, str, float]] = {}  # id -> ip,port,name,seen
-        self._sides: dict[str, str] = {}                 # side -> peer id (connected only)
+        self.conns: Dict[str, Connection] = {}
+        self._host_peer: Dict[str, str] = {}             # dial target -> peer id
+        self._dialing: set = set()
+        self._next_dial: Dict[str, float] = {}
+        self._dial_backoff: Dict[str, float] = {}
+        self._discovered: Dict[str, tuple] = {}          # id -> ip,port,name,seen
         self.discovery: Optional[Discovery] = None
+
+        # layout: every known machine's monitors + where they sit on the canvas
+        self.screens = list(backend.screens())
+        self.machine_screens: Dict[str, List[Rect]] = {}
+        self.machine_meta: Dict[str, dict] = {}
+        for mid, info in (cfg.machines or {}).items():
+            if mid != self.id and isinstance(info, dict):
+                self.machine_screens[mid] = _rects(info.get("screens"))
+                self.machine_meta[mid] = {"name": str(info.get("name", "?")),
+                                          "os": str(info.get("os", ""))}
+        self.machine_screens[self.id] = self.screens
+        self.machine_meta[self.id] = {"name": cfg.name, "os": self.os_name}
+        if not lay.is_valid(cfg.layout):
+            cfg.layout = lay.empty_layout()
+        self.world = lay.World({}, {})
 
         # outgoing work: ("send", peer_id, msg) | ("call", fn)
         self._out: "queue.SimpleQueue[tuple]" = queue.SimpleQueue()
@@ -90,26 +127,27 @@ class Node:
         self.mode = Mode.LOCAL
         self.target: Optional[str] = None
         self.controller: Optional[str] = None
-        self.screens = list(backend.screens())
 
         # controller-side bookkeeping (hook thread)
-        self._buttons_down: set[str] = set()       # physical buttons held locally
-        self._key_dest: dict[str, str] = {}        # key name -> "local" | "remote"
-        self._held: set[str] = set()               # physical keys held (for hotkey)
-        self._hotkey = _parse_hotkey(cfg.return_hotkey)
+        self._buttons_down: set = set()       # physical buttons held locally
+        self._key_dest: Dict[str, str] = {}   # key name -> "local" | "remote"
+        self._held: set = set()               # physical keys held
+        self._panic_last = 0.0
+        self._exit_point = (0.0, 0.0)
         self._exit_side = "right"
-        self._exit_frac = 0.5
 
         # target-side bookkeeping
         self._vpos = (0.0, 0.0)
-        self._entry_side = "left"
-        self._injected_keys: set[str] = set()
-        self._injected_buttons: set[str] = set()
-        self._wheel_rem = [0.0, 0.0]
+        self._injected_keys: set = set()
+        self._injected_buttons: set = set()
         self._controller_os = ""
 
         # observers (used by tests / future UI)
         self.on_state_change: Optional[Callable[[Mode], None]] = None
+
+        with self._lock:
+            self._ensure_placed(broadcast=False)
+            self._rebuild_world()
 
     # =====================================================================
     # lifecycle
@@ -123,8 +161,8 @@ class Node:
         try:
             self._listen_sock.bind(("0.0.0.0", self.cfg.port))
         except OSError as e:
-            raise SystemExit(f"Cannot listen on TCP port {self.cfg.port}: {e}. "
-                             "Is another copy of OpenShareMouse already running?")
+            raise RuntimeError(f"Cannot listen on TCP port {self.cfg.port}: {e}. "
+                               "Is another copy of OpenShareMouse already running?")
         self._listen_sock.listen(8)
         self.listen_port = self._listen_sock.getsockname()[1]
 
@@ -133,19 +171,17 @@ class Node:
         for target, name in ((self._accept_loop, "accept"), (self._dial_loop, "dial"),
                              (self._sender_loop, "sender"), (self._heartbeat_loop, "heartbeat"),
                              (self._clipboard_loop, "clipboard")):
-            if name == "clipboard" and not self.cfg.clipboard:
-                continue
             t = threading.Thread(target=target, name=f"osm-{name}", daemon=True)
             t.start()
             self._threads.append(t)
 
         if self._discovery_enabled:
-            self.discovery = Discovery(self.cfg.id, self.cfg.name, self.listen_port,
+            self.discovery = Discovery(self.id, self.cfg.name, self.listen_port,
                                        self.group, self._on_discovered)
             self.discovery.start()
 
         log.info("%s ready on port %d (id %s, %s)", self.cfg.name, self.listen_port,
-                 self.cfg.id[:8], self.os_name)
+                 self.id[:8], self.os_name)
 
     def stop(self) -> None:
         if self._stop.is_set():
@@ -195,25 +231,28 @@ class Node:
             threading.Thread(target=self._handshake, args=(sock, False, addr[0], None),
                              daemon=True, name="osm-handshake").start()
 
-    def _dial_targets(self) -> list[tuple[str, str, int, float]]:
+    def _dial_targets(self) -> list:
         """(key, host, port, delay) for every peer we should try to reach."""
         out = []
         for entry in self.cfg.peers:
-            host, _, port = entry.strip().rpartition(":")
+            entry = entry.strip()
+            if not entry:
+                continue
+            host, _, port = entry.rpartition(":")
             if not host or not port.isdigit():
-                host, port = entry.strip(), str(self.cfg.port)
+                host, port = entry, str(self.cfg.port)
             out.append((f"{host}:{port}", host, int(port), 0.0))
         now = time.monotonic()
         for pid, (ip, port, _name, seen) in list(self._discovered.items()):
             if now - seen > 10:
                 continue
             # Both sides dial; the higher id waits a bit so usually only one link forms.
-            delay = 0.0 if self.cfg.id < pid else 3.0
+            delay = 0.0 if self.id < pid else 3.0
             out.append((f"id:{pid}", ip, port, delay))
         return out
 
     def _dial_loop(self) -> None:
-        first_seen: dict[str, float] = {}
+        first_seen: Dict[str, float] = {}
         while not self._stop.wait(0.5):
             now = time.monotonic()
             for key, host, port, delay in self._dial_targets():
@@ -250,13 +289,12 @@ class Node:
         self._next_dial[key] = time.monotonic() + backoff * random.uniform(0.8, 1.2)
         self._dialing.discard(key)
         if why:
-            # Only shout about it occasionally; retries are silent.
             lvl = logging.INFO if backoff >= 8 else logging.DEBUG
             log.log(lvl, "%s; retrying", why)
 
     def _handshake(self, sock: socket.socket, initiator: bool, addr: str, dial_key: Optional[str]) -> bool:
         try:
-            conn = Connection.establish(sock, initiator=initiator, my_id=self.cfg.id,
+            conn = Connection.establish(sock, initiator=initiator, my_id=self.id,
                                         my_name=self.cfg.name, my_os=self.os_name,
                                         psk=self.psk, address=addr)
         except AuthError as e:
@@ -277,7 +315,7 @@ class Node:
         with self._lock:
             existing = self.conns.get(pid)
             if existing and not existing.closed:
-                lower = min(self.cfg.id, pid)
+                lower = min(self.id, pid)
                 if existing.initiator_id != conn.initiator_id and existing.initiator_id == lower:
                     # Both sides keep the link started by the lower id.
                     conn.close()
@@ -287,10 +325,11 @@ class Node:
             else:
                 self.conns[pid] = conn
                 log.info("Connected to %s (%s) at %s", conn.peer.name, conn.peer.os, conn.address)
-            self._recompute_sides()
+            self.machine_meta[pid] = {"name": conn.peer.name, "os": conn.peer.os}
+            self._rebuild_world()
         threading.Thread(target=self._recv_loop, args=(conn,), daemon=True, name="osm-recv").start()
-        claim = self._configured_side(pid, conn.peer.name)
-        self._send(pid, {"t": "info", "side": claim})
+        self._send(pid, {"t": "screens", "rects": [list(r) for r in self.screens]})
+        self._send(pid, {"t": "layout", "layout": self.cfg.layout})
 
     def _recv_loop(self, conn: Connection) -> None:
         reason = "closed"
@@ -317,7 +356,7 @@ class Node:
             if self.conns.get(pid) is not conn:
                 return  # a replaced duplicate link; the peer is still connected
             del self.conns[pid]
-            self._recompute_sides()
+            self._rebuild_world()
             if not self._stop.is_set():
                 log.warning("Disconnected from %s: %s", conn.peer.name, reason)
             if self.mode == Mode.CONTROLLING and self.target == pid:
@@ -327,7 +366,6 @@ class Node:
                 self._release_injected()
                 self.controller = None
                 self._set_mode(Mode.LOCAL)
-        # reconnect quickly
         for key, p in list(self._host_peer.items()):
             if p == pid:
                 self._next_dial[key] = 0
@@ -338,38 +376,87 @@ class Node:
             log.info("Found %s at %s", name, ip)
         self._discovered[pid] = (ip, port, name, time.monotonic())
 
-    # -- layout -------------------------------------------------------------
-    def _configured_side(self, pid: str, name: str) -> Optional[str]:
-        for side, who in self.cfg.layout.items():
-            if who and (who.lower() == name.lower() or who == pid):
-                return side
-        return None
+    # =====================================================================
+    # layout
+    # =====================================================================
+    def _rebuild_world(self) -> None:
+        """Recompute global geometry for the machines reachable right now.
+        Caller holds the lock."""
+        online = {self.id} | set(self.conns)
+        machines = {m: s for m, s in self.machine_screens.items() if m in online and s}
+        self.world = lay.World(machines, self.cfg.layout["pos"])
 
-    def side_of(self, pid: str) -> str:
-        conn = self.conns.get(pid)
-        name = conn.peer.name if conn else ""
-        side = self._configured_side(pid, name)
-        if side:
-            return side
-        claim = self.peer_claims.get(pid)
-        if claim in geometry.OPPOSITE:
-            return geometry.OPPOSITE[claim]
-        return "right" if self.cfg.id < pid else "left"
+    def _ensure_placed(self, broadcast: bool = True) -> None:
+        """Give newly seen machines a default spot. Caller holds the lock."""
+        order = [self.id] + sorted(m for m in self.machine_screens if m != self.id)
+        candidate = copy.deepcopy(self.cfg.layout)
+        if lay.place_missing(candidate, self.machine_screens, order):
+            candidate["version"] = candidate.get("version", 0) + 1
+            candidate["by"] = self.id
+            self._adopt_layout(candidate, broadcast=broadcast)
 
-    def _recompute_sides(self) -> None:
-        sides: dict[str, str] = {}
-        for pid in sorted(self.conns):
-            side = self.side_of(pid)
-            if side in sides:
-                log.warning("Two computers are placed on the %s side; using one of them", side)
-                continue
-            sides[side] = pid
-        if sides != self._sides:
-            for side, pid in sides.items():
-                c = self.conns.get(pid)
-                if c and self._sides.get(side) != pid:
-                    log.info("%s is to the %s of this screen", c.peer.name, side)
-        self._sides = sides
+    def _adopt_layout(self, new: dict, broadcast: bool) -> None:
+        """Caller holds the lock."""
+        self.cfg.layout = new
+        self._rebuild_world()
+        self._persist()
+        if broadcast:
+            self._broadcast({"t": "layout", "layout": new})
+
+    def _persist(self) -> None:
+        self.cfg.machines = {
+            mid: {"name": self.machine_meta.get(mid, {}).get("name", "?"),
+                  "os": self.machine_meta.get(mid, {}).get("os", ""),
+                  "screens": [list(r) for r in s]}
+            for mid, s in self.machine_screens.items() if mid != self.id
+        }
+        try:
+            self._save_config()
+        except Exception:
+            log.exception("saving settings")
+
+    def _on_peer_screens(self, pid: str, rects: List[Rect]) -> None:
+        with self._lock:
+            if rects == self.machine_screens.get(pid):
+                return
+            self.machine_screens[pid] = rects
+            self._ensure_placed()
+            self._rebuild_world()
+            self._persist()
+
+    def _on_peer_layout(self, new: dict) -> None:
+        if not lay.is_valid(new):
+            return
+        with self._lock:
+            if lay.newer(new, self.cfg.layout):
+                log.info("Display layout %r updated", new.get("name", ""))
+                self._adopt_layout(new, broadcast=False)
+                self._ensure_placed()
+
+    def set_layout(self, name: str, pos: Dict[str, list]) -> dict:
+        """Save a layout edited by the user and share it with everyone."""
+        with self._lock:
+            new = copy.deepcopy(self.cfg.layout)
+            new["name"] = str(name)[:80] or "My layout"
+            for mid, p in pos.items():
+                if mid in self.machine_screens and isinstance(p, (list, tuple)) and len(p) == 2:
+                    new["pos"][mid] = [round(float(p[0])), round(float(p[1]))]
+            new["version"] = new.get("version", 0) + 1
+            new["by"] = self.id
+            self._adopt_layout(new, broadcast=True)
+            return new
+
+    def forget_machine(self, mid: str) -> None:
+        with self._lock:
+            if mid == self.id or mid in self.conns:
+                return
+            self.machine_screens.pop(mid, None)
+            self.machine_meta.pop(mid, None)
+            new = copy.deepcopy(self.cfg.layout)
+            new["pos"].pop(mid, None)
+            new["version"] = new.get("version", 0) + 1
+            new["by"] = self.id
+            self._adopt_layout(new, broadcast=True)
 
     # =====================================================================
     # outgoing
@@ -412,9 +499,9 @@ class Node:
                     conn.close()  # the recv loop reports the disconnect
 
     @staticmethod
-    def _coalesce(batch: list[tuple]) -> list[tuple]:
+    def _coalesce(batch: list) -> list:
         """Merge runs of mouse-move messages to the same peer into one."""
-        out: list[tuple] = []
+        out: list = []
         for item in batch:
             if (item[0] == "send" and item[2].get("t") == "m" and out and out[-1][0] == "send"
                     and out[-1][1] == item[1] and out[-1][2].get("t") == "m"):
@@ -440,8 +527,12 @@ class Node:
                 try:
                     s = list(self.backend.screens())
                     if s and s != self.screens:
-                        log.info("Display layout changed: %s", s)
-                        self.screens = s
+                        log.info("This computer's displays changed: %s", s)
+                        with self._lock:
+                            self.screens = s
+                            self.machine_screens[self.id] = s
+                            self._rebuild_world()
+                        self._broadcast({"t": "screens", "rects": [list(r) for r in s]})
                 except Exception:
                     log.exception("reading screen layout")
 
@@ -471,6 +562,8 @@ class Node:
                 if seq == last_seq:
                     continue
                 last_seq = seq
+                if not self.cfg.clipboard:
+                    continue
                 text = b.get_clipboard_text()
                 if not text or text == last_text:
                     continue
@@ -511,7 +604,7 @@ class Node:
                 self._apply_wheel(float(msg["x"]), float(msg["y"]))
             return
         if t == "enter":
-            self._on_enter(pid, str(msg["side"]), float(msg["frac"]))
+            self._on_enter(pid, float(msg["x"]), float(msg["y"]))
             return
         if t == "exit":
             with self._lock:
@@ -520,32 +613,28 @@ class Node:
                     self.controller = None
                     self._set_mode(Mode.LOCAL)
             return
-        if t in ("leave", "release"):
+        if t == "leave":
+            self._on_leave(pid, str(msg.get("to", "")), float(msg["x"]), float(msg["y"]))
+            return
+        if t == "release":
             with self._lock:
                 if self.mode == Mode.CONTROLLING and self.target == pid:
-                    if t == "leave":
-                        self._exit_frac = float(msg.get("frac", self._exit_frac))
                     self._go_home(center=False, notify=False)
             return
         if t == "clip":
             if self.cfg.clipboard:
                 self._clip_in.put(str(msg["text"]))
             return
-        if t == "info":
-            side = msg.get("side")
-            with self._lock:
-                if side in geometry.OPPOSITE:
-                    self.peer_claims[pid] = side
-                else:
-                    self.peer_claims.pop(pid, None)
-                self._recompute_sides()
+        if t == "screens":
+            self._on_peer_screens(pid, _rects(msg.get("rects")))
+            return
+        if t == "layout":
+            self._on_peer_layout(msg.get("layout"))
             return
         log.debug("ignoring unknown message %r", t)
 
     # -- target side ---------------------------------------------------------
-    def _on_enter(self, pid: str, side: str, frac: float) -> None:
-        if side not in geometry.OPPOSITE:
-            return
+    def _on_enter(self, pid: str, x: float, y: float) -> None:
         with self._lock:
             if self.mode == Mode.CONTROLLING:
                 # Both pointers crossed at once; the incoming one wins.
@@ -558,9 +647,7 @@ class Node:
             conn = self.conns.get(pid)
             self.controller = pid
             self._controller_os = conn.peer.os if conn else ""
-            self._entry_side = side
-            self._wheel_rem = [0.0, 0.0]
-            x, y = geometry.point_on_edge(self.screens, side, frac, inset=1)
+            x, y = geometry.clamp(self.screens, x, y)
             self._vpos = (x, y)
             self._set_mode(Mode.CONTROLLED)
         self.backend.inject_move(x, y, 0, 0)
@@ -572,27 +659,33 @@ class Node:
         x0, y0 = self._vpos
         nx, ny = x0 + dx, y0 + dy
         cx, cy = geometry.clamp(self.screens, nx, ny)
-        side = self._entry_side
-        beyond = {"left": nx < cx, "right": nx > cx, "top": ny < cy, "bottom": ny > cy}[side]
-        if (beyond and not self._injected_buttons
-                and geometry.at_edge(self.screens, cx, cy, side)):
-            frac = geometry.edge_fraction(self.screens, cx, cy, side)
-            with self._lock:
-                if self.mode != Mode.CONTROLLED:
+        if (nx, ny) != (cx, cy) and not self._injected_buttons:
+            # Pushing past one of our edges: is another computer there?
+            for side, beyond in (("left", nx < cx), ("right", nx > cx),
+                                 ("top", ny < cy), ("bottom", ny > cy)):
+                if not beyond or not geometry.at_edge(self.screens, cx, cy, side):
+                    continue
+                hit = self.world.find_neighbor(self.id, cx, cy, side, inset=2)
+                if hit:
+                    self._hand_off(hit[0], hit[1], hit[2])
                     return
-                pid = self.controller
-                self._release_injected()
-                self.controller = None
-                self._set_mode(Mode.LOCAL)
-            if pid:
-                self._send(pid, {"t": "leave", "frac": frac})
-            return
         self._vpos = (cx, cy)
         self.backend.inject_move(cx, cy, dx, dy)
 
+    def _hand_off(self, to: str, x: float, y: float) -> None:
+        """The pointer leaves us for machine `to` (the controller or another)."""
+        with self._lock:
+            if self.mode != Mode.CONTROLLED:
+                return
+            pid = self.controller
+            self._release_injected()
+            self.controller = None
+            self._set_mode(Mode.LOCAL)
+        if pid:
+            self._send(pid, {"t": "leave", "to": to, "x": x, "y": y})
+
     def _remap_key(self, name: str) -> str:
-        if self.cfg.swap_ctrl_cmd and self._controller_os != self.os_name and \
-                {self._controller_os, self.os_name} == {"windows", "macos"}:
+        if self.cfg.swap_ctrl_cmd and {self._controller_os, self.os_name} == {"windows", "macos"}:
             return swap_ctrl_meta(name)
         return name
 
@@ -633,32 +726,52 @@ class Node:
         self._injected_keys.clear()
 
     # -- controller side -------------------------------------------------------
-    def _switch_to(self, pid: str, side: str, x: float, y: float) -> None:
-        """Hand the pointer to `pid` (called on the hook thread)."""
+    def _switch_to(self, pid: str, x: float, y: float, side: str,
+                   tx: float, ty: float) -> None:
+        """Hand our pointer to `pid`, landing at its local (tx, ty).
+        Called on the hook thread."""
         with self._lock:
             if self.mode != Mode.LOCAL or pid not in self.conns:
                 return
+            self._exit_point = (x, y)
             self._exit_side = side
-            self._exit_frac = geometry.edge_fraction(self.screens, x, y, side)
             self.target = pid
             self._set_mode(Mode.CONTROLLING)
             self.backend.begin_capture()
-        self._send(pid, {"t": "enter", "side": geometry.OPPOSITE[side], "frac": self._exit_frac})
+        self._send(pid, {"t": "enter", "x": tx, "y": ty})
         if self.cfg.hide_cursor:
             self._call_later(lambda: self.backend.set_cursor_hidden(True)
                              if self.mode == Mode.CONTROLLING else None)
         c = self.conns.get(pid)
         log.debug("controlling %s", c.peer.name if c else pid)
 
-    def _go_home(self, *, center: bool, notify: bool) -> None:
+    def _on_leave(self, pid: str, to: str, x: float, y: float) -> None:
+        with self._lock:
+            if self.mode != Mode.CONTROLLING or self.target != pid:
+                return
+            if to == self.id:
+                self._go_home(at=(x, y), notify=False)
+            elif to in self.conns:
+                # walk on to a third computer; we stay in control
+                self.target = to
+                self._send(to, {"t": "enter", "x": x, "y": y})
+            else:
+                self._go_home(center=True, notify=False)
+
+    def _go_home(self, *, center: bool = False, at: Optional[tuple] = None,
+                 notify: bool) -> None:
         """Take the pointer back from the target. Caller holds the lock."""
         if self.mode != Mode.CONTROLLING:
             return
         pid = self.target
-        if center:
+        if at is not None:
+            x, y = geometry.clamp(self.screens, *at)
+        elif center:
             x, y = geometry.primary_center(self.screens)
-        else:
-            x, y = geometry.point_on_edge(self.screens, self._exit_side, self._exit_frac, inset=3)
+        else:  # back where we left, a few pixels inside the edge
+            sx, sy = {"left": (1, 0), "right": (-1, 0), "top": (0, 1), "bottom": (0, -1)}[self._exit_side]
+            x, y = geometry.clamp(self.screens, self._exit_point[0] + 3 * sx,
+                                  self._exit_point[1] + 3 * sy)
         self.target = None
         self._set_mode(Mode.LOCAL)
         self.backend.end_capture(x, y)
@@ -686,23 +799,32 @@ class Node:
             if abs(x - vx) + abs(y - vy) <= TAKEOVER_PX:
                 return False
             self._take_back()
-        if self._buttons_down or not self._sides:
+        world = self.world
+        if self._buttons_down or len(world) < 2:
+            return False
+        mod = self.cfg.switch_modifier
+        if mod and mod not in {generic(k) for k in self._held}:
             return False
         screens = self.screens
-        for side, pid in self._sides.items():
-            if geometry.at_edge(screens, x, y, side) and not self._in_corner(x, y, side):
-                self._switch_to(pid, side, x, y)
+        for side in geometry.SIDES:
+            if not geometry.at_edge(screens, x, y, side) or self._in_corner(x, y, side):
+                continue
+            hit = world.find_neighbor(self.id, x, y, side, inset=1)
+            if hit:
+                self._switch_to(hit[0], x, y, side, hit[1], hit[2])
                 return True
         return False
 
     def _in_corner(self, x: float, y: float, side: str) -> bool:
-        c = self.cfg.corner_size
-        if c <= 0:
+        if not self.cfg.prevent_corners:
             return False
-        b = geometry.bbox(self.screens)
-        if side in ("left", "right"):
-            return y < b.y + c or y > b.bottom - 1 - c
-        return x < b.x + c or x > b.right - 1 - c
+        c = self.cfg.corner_size
+        for s in self.screens:
+            if s.contains(x, y):
+                if side in ("left", "right"):
+                    return y < s.y + c or y > s.bottom - 1 - c
+                return x < s.x + c or x > s.right - 1 - c
+        return False
 
     def _take_back(self) -> None:
         """The local user touched this machine's own mouse while controlled."""
@@ -734,18 +856,33 @@ class Node:
             return True
         return False
 
+    def _panic_pressed(self, name: str, repeat: bool) -> bool:
+        combo = _parse_combo(self.cfg.panic_key)
+        if repeat or not combo or generic(name) not in combo:
+            return False
+        if not combo <= {generic(k) for k in self._held}:
+            return False
+        if not self.cfg.panic_double_press:
+            return True
+        now = time.monotonic()
+        if now - self._panic_last <= DOUBLE_PRESS:
+            self._panic_last = 0.0
+            return True
+        self._panic_last = now
+        return False
+
     def on_key(self, name: Optional[str], down: bool) -> bool:
         controlling = self.mode == Mode.CONTROLLING
         if name is None:
             return controlling
+        repeat = down and name in self._held
         if down:
             self._held.add(name)
         else:
             self._held.discard(name)
 
-        if down and controlling and self._hotkey and \
-                self._hotkey <= {generic(k) for k in self._held}:
-            log.info("Return hotkey pressed")
+        if down and controlling and self._panic_pressed(name, repeat):
+            log.info("Panic key pressed: pointer back to this computer")
             self.go_home()
             return True
 
@@ -764,3 +901,67 @@ class Node:
         if controlling:
             self._out.put(("send", self.target, {"t": "k", "k": name, "d": down}))
         return True  # remote key (or a stray release of one): never leak locally
+
+    # =====================================================================
+    # settings page API
+    # =====================================================================
+    def ui_state(self) -> dict:
+        with self._lock:
+            online = {self.id} | set(self.conns)
+            machines = []
+            for mid, screens in self.machine_screens.items():
+                if not screens:
+                    continue
+                meta = self.machine_meta.get(mid, {})
+                conn = self.conns.get(mid)
+                machines.append({
+                    "id": mid, "name": meta.get("name", "?"), "os": meta.get("os", ""),
+                    "self": mid == self.id, "online": mid in online,
+                    "address": conn.address if conn else None,
+                    "screens": [list(r) for r in lay.normalize(screens)],
+                    "pos": self.cfg.layout["pos"].get(mid),
+                })
+            machines.sort(key=lambda m: (not m["self"], m["name"].lower()))
+            status = self.mode.value
+            other = self.target if self.mode == Mode.CONTROLLING else self.controller
+            settings = {k: getattr(self.cfg, k) for k in list(SETTINGS_LIVE) + list(SETTINGS_RESTART)
+                        if k != "password"}
+            return {
+                "self": self.id, "mode": status,
+                "other": self.machine_meta.get(other, {}).get("name") if other else None,
+                "machines": machines,
+                "layout": {"name": self.cfg.layout.get("name", ""),
+                           "version": self.cfg.layout.get("version", 0)},
+                "settings": settings, "has_password": bool(self.cfg.password),
+                "peers": list(self.cfg.peers),
+                "discovered": [{"id": pid, "name": n, "ip": ip}
+                               for pid, (ip, _p, n, _s) in self._discovered.items()],
+                "port": self.listen_port,
+            }
+
+    def ui_update_settings(self, changes: dict) -> bool:
+        """Apply settings from the UI. Returns True if a restart is needed."""
+        restart = False
+        with self._lock:
+            for key, value in changes.items():
+                kind = SETTINGS_LIVE.get(key) or SETTINGS_RESTART.get(key)
+                if kind is None:
+                    continue
+                try:
+                    value = kind(value)
+                except (TypeError, ValueError):
+                    continue
+                if key == "password" and not value:
+                    continue
+                if getattr(self.cfg, key) != value:
+                    setattr(self.cfg, key, value)
+                    restart |= key in SETTINGS_RESTART
+                    if key == "name":
+                        self.machine_meta[self.id]["name"] = value
+            self._persist()
+        return restart
+
+    def ui_set_peers(self, peers: list) -> None:
+        with self._lock:
+            self.cfg.peers = [str(p).strip() for p in peers if str(p).strip()]
+            self._persist()
