@@ -105,9 +105,45 @@ _CTRL_META_SWAP = {
 }
 
 
+_ALT_META_SWAP = {
+    "alt_l": "meta_l", "meta_l": "alt_l",
+    "alt_r": "meta_r", "meta_r": "alt_r",
+}
+
+
 def swap_ctrl_meta(name: str) -> str:
     """Swap Ctrl <-> Windows/Command so Ctrl+C on a PC means Cmd+C on a Mac."""
     return _CTRL_META_SWAP.get(name, name)
+
+
+def swap_alt_meta(name: str) -> str:
+    """Swap Alt/Option <-> Windows/Command: maps keys by *position*.
+    PC keyboards read Ctrl-Win-Alt-Space, Mac keyboards Control-Option-Command-Space,
+    so a PC's Alt sits where a Mac's Command is, and its Win key where Option is."""
+    return _ALT_META_SWAP.get(name, name)
+
+
+def translate_modifier(name: str, style: str, src_os: str, dst_os: str) -> str:
+    """Map a key typed on a `src_os` keyboard for a `dst_os` computer.
+
+    style "system":  keys keep their position (PC Alt = Mac Cmd, PC Win = Mac Option),
+                     so each computer uses its own shortcuts.
+    style "windows": Ctrl+C etc. everywhere (on a Mac, Ctrl acts as Cmd).
+    style "macos":   Cmd+C etc. everywhere (on a PC, Cmd acts as Ctrl; on a PC
+                     keyboard Cmd is the Alt key).
+    """
+    if src_os == dst_os or {src_os, dst_os} != {"windows", "macos"}:
+        return name
+    if dst_os == "macos":            # PC keyboard driving a Mac
+        if style == "windows":
+            return swap_ctrl_meta(name)
+        return swap_alt_meta(name)
+    # Mac keyboard driving a PC
+    if style == "macos":
+        return swap_ctrl_meta(name)
+    if style == "windows":
+        return name
+    return swap_alt_meta(name)
 
 
 def generic(name: str) -> str:

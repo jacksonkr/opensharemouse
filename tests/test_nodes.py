@@ -274,10 +274,18 @@ def test_switch_modifier_and_corners(pair):
     assert a.on_mouse_move(1919, 500, 0, 0) is True
 
 
+# what each key on one computer's keyboard becomes on the other computer
+PC_KEYS = ("ctrl_l", "meta_l", "alt_l", "a")      # Ctrl, Win/Start, Alt, a letter
+MAC_KEYS = ("ctrl_l", "alt_l", "meta_l", "a")     # Control, Option, Cmd, a letter
+
+
 @pytest.mark.parametrize("style, pc_to_mac, mac_to_pc", [
-    ("system", "ctrl_l", "meta_l"),    # no translation: each OS keeps its own keys
-    ("windows", "meta_l", "meta_l"),   # Ctrl+C copies on the Mac; PC untouched
-    ("macos", "ctrl_l", "ctrl_l"),     # Cmd+C copies on the PC; Mac untouched
+    # keys keep their position: PC Alt = Mac Cmd, PC Win = Mac Option
+    ("system", ("ctrl_l", "alt_l", "meta_l", "a"), ("ctrl_l", "meta_l", "alt_l", "a")),
+    # Ctrl+C everywhere: on the Mac, Ctrl acts as Cmd
+    ("windows", ("meta_l", "ctrl_l", "alt_l", "a"), ("ctrl_l", "alt_l", "meta_l", "a")),
+    # Cmd+C everywhere: Mac Cmd acts as Ctrl on the PC; PC Alt is Cmd on the Mac
+    ("macos", ("ctrl_l", "alt_l", "meta_l", "a"), ("meta_l", "alt_l", "ctrl_l", "a")),
 ])
 def test_shortcut_styles(style, pc_to_mac, mac_to_pc):
     mac = Node(Config(id="bbbb", name="Mac", password="pw", port=0, discovery=False),
@@ -287,6 +295,10 @@ def test_shortcut_styles(style, pc_to_mac, mac_to_pc):
                      peers=[f"127.0.0.1:{mac.listen_port}"]),
               DummyBackend(os_name="windows"))
     pc.start()
+
+    def pressed(node):
+        return [e[1] for e in node.backend.events if e[0] == "key" and e[2]]
+
     try:
         connect(pc, mac)
         arrange(pc, [mac], {"aaaa": [0, 0], "bbbb": [1920, 0]})
@@ -295,22 +307,35 @@ def test_shortcut_styles(style, pc_to_mac, mac_to_pc):
         mac.ui_update_settings({"shortcuts": style})
         assert wait_for(lambda: pc.shortcut_style == style)
 
-        # PC keyboard drives the Mac: press Ctrl
+        # PC keyboard drives the Mac
         pc.on_mouse_move(1919, 500, 0, 0)
         assert wait_for(lambda: mac.mode == Mode.CONTROLLED)
-        pc.on_key("ctrl_l", True)
-        assert wait_for(lambda: any(e[0] == "key" and e[2] for e in mac.backend.events))
-        assert [e for e in mac.backend.events if e[0] == "key"][0] == ("key", pc_to_mac, True)
-        pc.on_key("ctrl_l", False)
+        for k in PC_KEYS:
+            pc.on_key(k, True)
+        assert wait_for(lambda: len(pressed(mac)) == 4)
+        assert tuple(pressed(mac)) == pc_to_mac
+        for k in PC_KEYS:
+            pc.on_key(k, False)
         pc.go_home()
         assert wait_for(lambda: mac.mode == Mode.LOCAL)
 
-        # Mac keyboard drives the PC: press Cmd
+        # Mac keyboard drives the PC
         mac.on_mouse_move(0, 500, 0, 0)
         assert wait_for(lambda: pc.mode == Mode.CONTROLLED)
-        mac.on_key("meta_l", True)
-        assert wait_for(lambda: any(e[0] == "key" for e in pc.backend.events))
-        assert [e for e in pc.backend.events if e[0] == "key"][0] == ("key", mac_to_pc, True)
+        for k in MAC_KEYS:
+            mac.on_key(k, True)
+        assert wait_for(lambda: len(pressed(pc)) == 4)
+        assert tuple(pressed(pc)) == mac_to_pc
     finally:
         pc.stop()
         mac.stop()
+
+
+def test_select_all_by_position():
+    from opensharemouse.keymap import translate_modifier as t
+    # default: PC keyboard on a Mac -> Alt+A is Cmd+A (select all), Start is Option
+    assert t("alt_l", "system", "windows", "macos") == "meta_l"
+    assert t("meta_l", "system", "windows", "macos") == "alt_l"
+    assert t("ctrl_l", "system", "windows", "macos") == "ctrl_l"
+    # same OS: never translated
+    assert t("alt_l", "macos", "windows", "windows") == "alt_l"

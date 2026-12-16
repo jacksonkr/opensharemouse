@@ -39,7 +39,7 @@ from .config import Config
 from .crypto import AuthError, derive_psk, group_tag
 from .discovery import Discovery
 from .geometry import Rect
-from .keymap import MODIFIERS, generic, swap_ctrl_meta
+from .keymap import MODIFIERS, generic, translate_modifier
 from .platform.base import Backend
 from .protocol import Connection, ProtocolError
 
@@ -695,19 +695,9 @@ class Node:
             self._send(pid, {"t": "leave", "to": to, "x": x, "y": y})
 
     def _remap_key(self, name: str) -> str:
-        """Apply the shared keyboard-shortcut style to keys from another OS.
-
-        system  - no translation: each OS uses its own shortcuts
-        windows - Windows shortcuts everywhere: on a Mac, Ctrl acts as Cmd
-        macos   - Mac shortcuts everywhere: on a PC, Cmd acts as Ctrl
-        """
-        if self._controller_os == self.os_name:
-            return name
-        style = self.shortcut_style
-        if (style == "windows" and self.os_name == "macos") or \
-                (style == "macos" and self.os_name == "windows"):
-            return swap_ctrl_meta(name)
-        return name
+        """Apply the shared keyboard-shortcut style to keys from another OS
+        (see keymap.translate_modifier)."""
+        return translate_modifier(name, self.shortcut_style, self._controller_os, self.os_name)
 
     @property
     def shortcut_style(self) -> str:
@@ -728,7 +718,11 @@ class Node:
             self._adopt_layout(new, broadcast=True)
 
     def _apply_key(self, name: str, down: bool) -> None:
-        name = self._remap_key(name)
+        mapped = self._remap_key(name)
+        if mapped in MODIFIERS or name in MODIFIERS:
+            # modifier names only (never letters), to diagnose shortcut mapping
+            log.debug("key %s %s -> %s", name, "down" if down else "up", mapped)
+        name = mapped
         if down:
             self._injected_keys.add(name)
         else:
