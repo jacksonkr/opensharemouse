@@ -1,0 +1,84 @@
+"""The interface each operating-system backend implements."""
+
+from __future__ import annotations
+
+from typing import Optional, Protocol, Sequence
+
+from ..geometry import Rect
+
+# Every event we inject carries this marker so our own hooks can ignore it.
+INJECT_MAGIC = 0x05AE_0C5E
+
+BUTTONS = ("left", "right", "middle", "x1", "x2")
+
+
+class InputHandler(Protocol):
+    """Implemented by the Node. Called on the backend's hook thread.
+
+    Each method must return quickly; the return value says whether the event
+    should be swallowed (True) or passed on to the local OS (False).
+    """
+
+    def on_mouse_move(self, x: float, y: float, dx: float, dy: float) -> bool: ...
+    def on_mouse_button(self, button: str, down: bool) -> bool: ...
+    def on_wheel(self, dx: float, dy: float) -> bool: ...
+    def on_key(self, name: Optional[str], down: bool) -> bool: ...
+
+
+class Backend:
+    os_name = "unknown"
+
+    # -- lifecycle ---------------------------------------------------------
+    def start(self, handler: InputHandler) -> None:
+        raise NotImplementedError
+
+    def stop(self) -> None:
+        raise NotImplementedError
+
+    # -- geometry ----------------------------------------------------------
+    def screens(self) -> Sequence[Rect]:
+        """Monitor rectangles, primary first."""
+        raise NotImplementedError
+
+    def cursor_pos(self) -> tuple[float, float]:
+        raise NotImplementedError
+
+    # -- capture (pointer is on another machine) ---------------------------
+    def begin_capture(self) -> None:
+        """Freeze the local pointer; from now on report on_mouse_move with
+        relative dx/dy.  Called on the hook thread, must be fast."""
+        raise NotImplementedError
+
+    def end_capture(self, x: float, y: float) -> None:
+        """Release the pointer and put it at (x, y)."""
+        raise NotImplementedError
+
+    def set_cursor_hidden(self, hidden: bool) -> None:
+        """Cosmetic: hide/show the local pointer. Called off the hook thread."""
+
+    def health_check(self) -> None:
+        """Called every second; repair hooks the OS may have dropped."""
+
+    # -- injection ---------------------------------------------------------
+    def inject_move(self, x: float, y: float, dx: float, dy: float) -> None:
+        raise NotImplementedError
+
+    def inject_button(self, button: str, down: bool) -> None:
+        raise NotImplementedError
+
+    def inject_wheel(self, dx: float, dy: float) -> None:
+        """dx/dy in Windows wheel units (120 = one notch), positive = up/right."""
+        raise NotImplementedError
+
+    def inject_key(self, name: str, down: bool) -> None:
+        raise NotImplementedError
+
+    # -- clipboard (always called from one dedicated thread) ---------------
+    def clipboard_seq(self) -> int:
+        raise NotImplementedError
+
+    def get_clipboard_text(self) -> Optional[str]:
+        raise NotImplementedError
+
+    def set_clipboard_text(self, text: str) -> None:
+        raise NotImplementedError

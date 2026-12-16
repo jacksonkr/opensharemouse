@@ -1,0 +1,379 @@
+"""macOS backend: a CoreGraphics event tap for capture, CGEventPost for injection.
+
+Needs pyobjc (Quartz, Cocoa, ApplicationServices) and two permissions for the
+app that runs it (Terminal, iTerm, or the packaged app):
+  System Settings > Privacy & Security > Accessibility
+  System Settings > Privacy & Security > Input Monitoring
+"""
+
+from __future__ import annotations
+
+import ctypes
+import logging
+import threading
+import time
+from typing import Optional
+
+import objc
+import Quartz
+from AppKit import NSEvent, NSNumber, NSPasteboard, NSPasteboardTypeString, NSString
+
+from ..geometry import Rect
+from ..keymap import MAC_TO_NAME, NAME_TO_MAC
+from .base import INJECT_MAGIC, Backend, InputHandler
+
+log = logging.getLogger("opensharemouse.macos")
+
+# event types
+EV_LDOWN, EV_LUP, EV_RDOWN, EV_RUP = 1, 2, 3, 4
+EV_MOVED, EV_LDRAG, EV_RDRAG = 5, 6, 7
+EV_KEYDOWN, EV_KEYUP, EV_FLAGS = 10, 11, 12
+EV_SCROLL = 22
+EV_ODOWN, EV_OUP, EV_ODRAG = 25, 26, 27
+EV_TAP_DISABLED_TIMEOUT = 0xFFFFFFFE
+EV_TAP_DISABLED_USER = 0xFFFFFFFF
+
+_MASK = 0
+for _t in (EV_LDOWN, EV_LUP, EV_RDOWN, EV_RUP, EV_MOVED, EV_LDRAG, EV_RDRAG, EV_KEYDOWN,
+           EV_KEYUP, EV_FLAGS, EV_SCROLL, EV_ODOWN, EV_OUP, EV_ODRAG):
+    _MASK |= 1 << _t
+
+# event fields
+F_CLICK_STATE = 1
+F_BUTTON_NUMBER = 3
+F_DELTA_X, F_DELTA_Y = 4, 5
+F_KEYCODE = 9
+F_SCROLL_AXIS1, F_SCROLL_AXIS2 = 11, 12
+F_SOURCE_USER_DATA = 42
+F_SCROLL_CONTINUOUS = 88
+F_SCROLL_FIXED1, F_SCROLL_FIXED2 = 93, 94
+F_SCROLL_POINT1, F_SCROLL_POINT2 = 96, 97
+
+# flags
+FLAG_CAPS = 0x10000
+FLAG_NUMPAD = 0x200000
+FLAG_FN = 0x800000
+MOD_BITS = {  # name -> (generic mask, device-specific mask)
+    "shift_l": (0x20000, 0x02), "shift_r": (0x20000, 0x04),
+    "ctrl_l": (0x40000, 0x01), "ctrl_r": (0x40000, 0x2000),
+    "alt_l": (0x80000, 0x20), "alt_r": (0x80000, 0x40),
+    "meta_l": (0x100000, 0x08), "meta_r": (0x100000, 0x10),
+}
+_ARROWS = {"left", "right", "up", "down"}
+_FN_KEYS = {"home", "end", "page_up", "page_down", "delete", "insert"} | \
+    {f"f{i}" for i in range(1, 21)}
+
+BUTTON_NUM = {"left": 0, "right": 1, "middle": 2, "x1": 3, "x2": 4}
+NUM_BUTTON = {v: k for k, v in BUTTON_NUM.items()}
+
+# scroll conversion (Windows wheel units: 120 per notch)
+WIN_UNITS_PER_LINE = 120.0     # one mac wheel "line" ~ one PC wheel notch
+WIN_UNITS_PER_PIXEL = 2.5      # trackpad pixels
+PIXELS_PER_WIN_UNIT = 0.4      # injected: one notch = 48 px
+
+
+def _check_accessibility() -> bool:
+    try:
+        from ApplicationServices import AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt
+        return bool(AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: True}))
+    except Exception:  # older pyobjc
+        return True
+
+
+class MacBackend(Backend):
+    os_name = "macos"
+
+    def __init__(self) -> None:
+        self.handler: Optional[InputHandler] = None
+        self._tap = None
+        self._loop = None
+        self._thread: Optional[threading.Thread] = None
+        self._ready = threading.Event()
+        self._error: Optional[str] = None
+        self._capturing = False
+        self._hidden = False
+        self._src = Quartz.CGEventSourceCreate(Quartz.kCGEventSourceStateHIDSystemState)
+        try:
+            Quartz.CGEventSourceSetLocalEventsSuppressionInterval(self._src, 0.0)
+        except Exception:
+            pass
+        self._mods: set[str] = set()
+        self._buttons: set[str] = set()
+        self._wheel_rem = [0.0, 0.0]
+        self._click_count = 0
+        self._last_click = (0.0, "", 0.0, 0.0)  # time, button, x, y
+        self._pb = NSPasteboard.generalPasteboard()
+        self._bg_cursor_enabled = False
+
+    # -- lifecycle ---------------------------------------------------------
+    def start(self, handler: InputHandler) -> None:
+        self.handler = handler
+        if not _check_accessibility():
+            raise RuntimeError(
+                "OpenShareMouse needs Accessibility permission. Open System Settings > "
+                "Privacy & Security > Accessibility, enable the app you launched this from "
+                "(e.g. Terminal), then start it again.")
+        self._thread = threading.Thread(target=self._run, name="osm-tap", daemon=True)
+        self._thread.start()
+        self._ready.wait(5)
+        if self._error:
+            raise RuntimeError(self._error)
+
+    def stop(self) -> None:
+        if self._capturing:
+            x, y = self.cursor_pos()
+            self.end_capture(x, y)
+        self.set_cursor_hidden(False)
+        if self._loop is not None:
+            Quartz.CFRunLoopStop(self._loop)
+
+    def _run(self) -> None:
+        tap = Quartz.CGEventTapCreate(Quartz.kCGSessionEventTap, Quartz.kCGHeadInsertEventTap,
+                                      Quartz.kCGEventTapOptionDefault, _MASK, self._tap_cb, None)
+        if tap is None:
+            self._error = (
+                "Could not watch the keyboard and mouse. Open System Settings > Privacy & "
+                "Security > Input Monitoring (and Accessibility), enable the app you launched "
+                "this from (e.g. Terminal), then quit and restart it.")
+            self._ready.set()
+            return
+        self._tap = tap
+        source = Quartz.CFMachPortCreateRunLoopSource(None, tap, 0)
+        self._loop = Quartz.CFRunLoopGetCurrent()
+        Quartz.CFRunLoopAddSource(self._loop, source, Quartz.kCFRunLoopCommonModes)
+        Quartz.CGEventTapEnable(tap, True)
+        self._ready.set()
+        Quartz.CFRunLoopRun()
+
+    def health_check(self) -> None:
+        if self._tap is not None and not Quartz.CGEventTapIsEnabled(self._tap):
+            log.warning("Event tap was disabled by macOS; re-enabling")
+            Quartz.CGEventTapEnable(self._tap, True)
+
+    # -- tap -----------------------------------------------------------------
+    def _tap_cb(self, proxy, etype, event, refcon):
+        try:
+            if etype in (EV_TAP_DISABLED_TIMEOUT, EV_TAP_DISABLED_USER):
+                if self._tap is not None:
+                    Quartz.CGEventTapEnable(self._tap, True)
+                return event
+            if Quartz.CGEventGetIntegerValueField(event, F_SOURCE_USER_DATA) == INJECT_MAGIC:
+                return event
+            if self.handler is not None and self._dispatch(etype, event):
+                return None
+        except Exception:
+            log.exception("event tap")
+        return event
+
+    def _dispatch(self, etype: int, ev) -> bool:
+        h = self.handler
+        assert h is not None
+        if etype in (EV_MOVED, EV_LDRAG, EV_RDRAG, EV_ODRAG):
+            loc = Quartz.CGEventGetLocation(ev)
+            if self._capturing:
+                dx = Quartz.CGEventGetIntegerValueField(ev, F_DELTA_X)
+                dy = Quartz.CGEventGetIntegerValueField(ev, F_DELTA_Y)
+                return h.on_mouse_move(loc.x, loc.y, dx, dy)
+            return h.on_mouse_move(loc.x, loc.y, 0, 0)
+        if etype in (EV_LDOWN, EV_LUP):
+            return h.on_mouse_button("left", etype == EV_LDOWN)
+        if etype in (EV_RDOWN, EV_RUP):
+            return h.on_mouse_button("right", etype == EV_RDOWN)
+        if etype in (EV_ODOWN, EV_OUP):
+            num = Quartz.CGEventGetIntegerValueField(ev, F_BUTTON_NUMBER)
+            btn = NUM_BUTTON.get(num)
+            if btn is None:
+                return self._capturing
+            return h.on_mouse_button(btn, etype == EV_ODOWN)
+        if etype == EV_SCROLL:
+            if Quartz.CGEventGetIntegerValueField(ev, F_SCROLL_CONTINUOUS):
+                dy = Quartz.CGEventGetIntegerValueField(ev, F_SCROLL_POINT1) * WIN_UNITS_PER_PIXEL
+                dx = Quartz.CGEventGetIntegerValueField(ev, F_SCROLL_POINT2) * WIN_UNITS_PER_PIXEL
+            else:
+                dy = Quartz.CGEventGetDoubleValueField(ev, F_SCROLL_FIXED1) * WIN_UNITS_PER_LINE
+                dx = Quartz.CGEventGetDoubleValueField(ev, F_SCROLL_FIXED2) * WIN_UNITS_PER_LINE
+            # macOS horizontal axis is positive to the left; the wire format is positive right
+            return h.on_wheel(-dx, dy)
+        if etype in (EV_KEYDOWN, EV_KEYUP):
+            code = Quartz.CGEventGetIntegerValueField(ev, F_KEYCODE)
+            return h.on_key(MAC_TO_NAME.get(code), etype == EV_KEYDOWN)
+        if etype == EV_FLAGS:
+            code = Quartz.CGEventGetIntegerValueField(ev, F_KEYCODE)
+            name = MAC_TO_NAME.get(code)
+            flags = Quartz.CGEventGetFlags(ev)
+            if name == "caps_lock":
+                # macOS reports a toggle, not press/release: send a full press.
+                a = h.on_key(name, True)
+                b = h.on_key(name, False)
+                return a or b
+            bits = MOD_BITS.get(name or "")
+            if not bits:
+                return self._capturing
+            generic_mask, device_mask = bits
+            if (flags & 0x2000) or (flags & 0x7F):  # device-specific bits present
+                down = bool(flags & device_mask)
+            else:
+                down = bool(flags & generic_mask)
+            return h.on_key(name, down)
+        return False
+
+    # -- geometry ------------------------------------------------------------
+    def screens(self):
+        err, ids, count = Quartz.CGGetActiveDisplayList(32, None, None)
+        main = Quartz.CGMainDisplayID()
+        rects = []
+        for did in sorted(ids[:count], key=lambda d: d != main):
+            b = Quartz.CGDisplayBounds(did)
+            rects.append(Rect(b.origin.x, b.origin.y, b.size.width, b.size.height))
+        return rects or [Rect(0, 0, 1440, 900)]
+
+    def cursor_pos(self):
+        loc = Quartz.CGEventGetLocation(Quartz.CGEventCreate(None))
+        return float(loc.x), float(loc.y)
+
+    # -- capture ----------------------------------------------------------------
+    def begin_capture(self) -> None:
+        b = Quartz.CGDisplayBounds(Quartz.CGMainDisplayID())
+        park = (b.origin.x + b.size.width / 2, b.origin.y + b.size.height / 2)
+        self._capturing = True
+        Quartz.CGWarpMouseCursorPosition(park)
+        Quartz.CGAssociateMouseAndMouseCursorPosition(False)
+
+    def end_capture(self, x: float, y: float) -> None:
+        self._capturing = False
+        Quartz.CGWarpMouseCursorPosition((x, y))
+        Quartz.CGAssociateMouseAndMouseCursorPosition(True)
+
+    def _enable_background_cursor_control(self) -> None:
+        """Let a background process hide the cursor (same trick Synergy uses)."""
+        if self._bg_cursor_enabled:
+            return
+        self._bg_cursor_enabled = True
+        try:
+            cg = ctypes.cdll.LoadLibrary(
+                "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
+            conn_fn = cg._CGSDefaultConnection
+            conn_fn.restype = ctypes.c_int
+            setp = cg.CGSSetConnectionProperty
+            setp.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p]
+            cid = conn_fn()
+            key = NSString.stringWithString_("SetsCursorInBackground")
+            val = NSNumber.numberWithBool_(True)
+            setp(cid, cid, objc.pyobjc_id(key), objc.pyobjc_id(val))
+        except Exception as e:
+            log.debug("background cursor control unavailable: %s", e)
+
+    def set_cursor_hidden(self, hidden: bool) -> None:
+        if hidden == self._hidden:
+            return
+        self._enable_background_cursor_control()
+        if hidden:
+            Quartz.CGDisplayHideCursor(Quartz.CGMainDisplayID())
+        else:
+            Quartz.CGDisplayShowCursor(Quartz.CGMainDisplayID())
+        self._hidden = hidden
+
+    # -- injection --------------------------------------------------------------
+    def _flags(self) -> int:
+        f = 0
+        for m in self._mods:
+            g, d = MOD_BITS[m]
+            f |= g | d
+        if Quartz.CGEventSourceFlagsState(Quartz.kCGEventSourceStateHIDSystemState) & FLAG_CAPS:
+            f |= FLAG_CAPS
+        return f
+
+    def _post(self, ev, flags: Optional[int] = None) -> None:
+        Quartz.CGEventSetIntegerValueField(ev, F_SOURCE_USER_DATA, INJECT_MAGIC)
+        Quartz.CGEventSetFlags(ev, self._flags() if flags is None else flags)
+        Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
+
+    def inject_move(self, x, y, dx, dy) -> None:
+        if "left" in self._buttons:
+            etype, btn = EV_LDRAG, 0
+        elif "right" in self._buttons:
+            etype, btn = EV_RDRAG, 1
+        elif self._buttons:
+            etype, btn = EV_ODRAG, BUTTON_NUM[next(iter(self._buttons))]
+        else:
+            etype, btn = EV_MOVED, 0
+        ev = Quartz.CGEventCreateMouseEvent(self._src, etype, (x, y), btn)
+        Quartz.CGEventSetIntegerValueField(ev, F_DELTA_X, int(dx))
+        Quartz.CGEventSetIntegerValueField(ev, F_DELTA_Y, int(dy))
+        self._post(ev)
+
+    def inject_button(self, button, down) -> None:
+        num = BUTTON_NUM.get(button)
+        if num is None:
+            return
+        x, y = self.cursor_pos()
+        if button == "left":
+            etype = EV_LDOWN if down else EV_LUP
+        elif button == "right":
+            etype = EV_RDOWN if down else EV_RUP
+        else:
+            etype = EV_ODOWN if down else EV_OUP
+        if down:
+            self._buttons.add(button)
+            t, b, lx, ly = self._last_click
+            now = time.monotonic()
+            if (b == button and now - t <= NSEvent.doubleClickInterval()
+                    and abs(x - lx) <= 4 and abs(y - ly) <= 4):
+                self._click_count += 1
+            else:
+                self._click_count = 1
+            self._last_click = (now, button, x, y)
+        else:
+            self._buttons.discard(button)
+        ev = Quartz.CGEventCreateMouseEvent(self._src, etype, (x, y), num)
+        Quartz.CGEventSetIntegerValueField(ev, F_CLICK_STATE, max(self._click_count, 1))
+        self._post(ev)
+
+    def inject_wheel(self, dx, dy) -> None:
+        self._wheel_rem[0] += -dx * PIXELS_PER_WIN_UNIT  # mac: positive = left
+        self._wheel_rem[1] += dy * PIXELS_PER_WIN_UNIT
+        wx, wy = int(self._wheel_rem[0]), int(self._wheel_rem[1])
+        if not wx and not wy:
+            return
+        self._wheel_rem[0] -= wx
+        self._wheel_rem[1] -= wy
+        ev = Quartz.CGEventCreateScrollWheelEvent(self._src, Quartz.kCGScrollEventUnitPixel, 2, wy, wx)
+        self._post(ev)
+
+    def inject_key(self, name, down) -> None:
+        code = NAME_TO_MAC.get(name)
+        if code is None:
+            return
+        if name in MOD_BITS:
+            if down:
+                self._mods.add(name)
+            else:
+                self._mods.discard(name)
+            ev = Quartz.CGEventCreateKeyboardEvent(self._src, code, down)
+            Quartz.CGEventSetType(ev, EV_FLAGS)
+            self._post(ev)
+            return
+        ev = Quartz.CGEventCreateKeyboardEvent(self._src, code, down)
+        flags = self._flags()
+        if name in _ARROWS:
+            flags |= FLAG_NUMPAD | FLAG_FN
+        elif name in _FN_KEYS:
+            flags |= FLAG_FN
+        elif name.startswith("kp_"):
+            flags |= FLAG_NUMPAD
+        self._post(ev, flags)
+
+    # -- clipboard --------------------------------------------------------------
+    def clipboard_seq(self) -> int:
+        with objc.autorelease_pool():
+            return int(self._pb.changeCount())
+
+    def get_clipboard_text(self) -> Optional[str]:
+        with objc.autorelease_pool():
+            s = self._pb.stringForType_(NSPasteboardTypeString)
+            return str(s) if s is not None else None
+
+    def set_clipboard_text(self, text: str) -> None:
+        with objc.autorelease_pool():
+            self._pb.clearContents()
+            self._pb.setString_forType_(text, NSPasteboardTypeString)

@@ -1,0 +1,83 @@
+"""A fake backend for tests and for trying the network side without hooks.
+
+It never captures real input.  Injected events are logged and recorded in
+`self.events`; tests drive it by calling the handler methods directly.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from typing import Optional
+
+from ..geometry import Rect
+from .base import Backend, InputHandler
+
+log = logging.getLogger("opensharemouse.dummy")
+
+
+class DummyBackend(Backend):
+    os_name = "dummy"
+
+    def __init__(self, screens: Optional[list[Rect]] = None):
+        self._screens = screens or [Rect(0, 0, 1920, 1080)]
+        self.handler: Optional[InputHandler] = None
+        self.events: list[tuple] = []
+        self.pos = (960.0, 540.0)
+        self.captured = False
+        self._clip = ""
+        self._clip_seq = 0
+        self._lock = threading.Lock()
+
+    def _record(self, *ev) -> None:
+        with self._lock:
+            self.events.append(ev)
+        log.info("inject %s", ev)
+
+    def start(self, handler: InputHandler) -> None:
+        self.handler = handler
+
+    def stop(self) -> None:
+        pass
+
+    def screens(self):
+        return list(self._screens)
+
+    def cursor_pos(self):
+        return self.pos
+
+    def begin_capture(self) -> None:
+        self.captured = True
+
+    def end_capture(self, x, y) -> None:
+        self.captured = False
+        self.pos = (x, y)
+
+    def inject_move(self, x, y, dx, dy) -> None:
+        self.pos = (x, y)
+        self._record("move", round(x), round(y))
+
+    def inject_button(self, button, down) -> None:
+        self._record("button", button, down)
+
+    def inject_wheel(self, dx, dy) -> None:
+        self._record("wheel", dx, dy)
+
+    def inject_key(self, name, down) -> None:
+        self._record("key", name, down)
+
+    def clipboard_seq(self) -> int:
+        return self._clip_seq
+
+    def get_clipboard_text(self):
+        return self._clip
+
+    def set_clipboard_text(self, text) -> None:
+        self._clip = text
+        self._clip_seq += 1
+        self._record("clipboard", text)
+
+    # test helper: simulate the user copying something
+    def user_copies(self, text: str) -> None:
+        self._clip = text
+        self._clip_seq += 1
