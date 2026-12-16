@@ -8,10 +8,11 @@ from pathlib import Path
 from typing import Dict, Optional
 
 import objc
-from AppKit import (NSApplication, NSApplicationActivationPolicyRegular, NSImage, NSMenu,
-                    NSMenuItem, NSObject, NSTimer)
+from AppKit import (NSApplication, NSApplicationActivationPolicyRegular, NSEvent, NSImage,
+                    NSMenu, NSMenuItem, NSObject, NSTimer)
 from Foundation import NSBundle
-from PyObjCTools import AppHelper
+
+NSEventTypeApplicationDefined = 15
 
 from .base import Shell
 
@@ -56,11 +57,21 @@ class _Delegate(NSObject):
         try:
             if self.done.is_set():
                 timer.invalidate()
-                AppHelper.stopEventLoop()
+                _stop_app()
                 return
             self.shell._update()
         except Exception:
             log.exception("dock update")
+
+
+def _stop_app() -> None:
+    """End NSApp.run(). stop: only takes effect after one more event arrives,
+    so post a dummy one. (Not terminate:, which we cancel on purpose.)"""
+    app = NSApplication.sharedApplication()
+    app.stop_(None)
+    event = NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
+        NSEventTypeApplicationDefined, (0, 0), 0, 0, 0, None, 0, 0, 0)
+    app.postEvent_atStart_(event, True)
 
 
 class MacShell(Shell):
@@ -118,4 +129,7 @@ class MacShell(Shell):
         self._update()
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
             0.5, delegate, "tick:", None, True)
-        AppHelper.runEventLoop(installInterrupt=False)
+        # The timer runs Python on the main thread every 0.5 s, which also lets
+        # Ctrl+C / SIGTERM handlers run; they set `done`, and tick_ stops the loop.
+        while not done.is_set():
+            app.run()
