@@ -19,6 +19,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 _PSK_SALT = b"opensharemouse/psk/v1"
 
@@ -28,7 +29,9 @@ class AuthError(Exception):
 
 
 def derive_psk(password: str) -> bytes:
-    return hashlib.scrypt(password.encode("utf-8"), salt=_PSK_SALT, n=2**14, r=8, p=1, dklen=32)
+    # cryptography's Scrypt rather than hashlib.scrypt: the Python that ships with
+    # macOS is built against LibreSSL and has no hashlib.scrypt.
+    return Scrypt(salt=_PSK_SALT, length=32, n=2**14, r=8, p=1).derive(password.encode("utf-8"))
 
 
 def group_tag(psk: bytes) -> str:
