@@ -105,8 +105,6 @@
     <button id="homeBtn" title="Bring the pointer back to this computer">Bring pointer here</button>
     <span class="grow"></span>
     <span class="msg" id="layoutMsg"></span>
-    <button id="revert" disabled>Revert</button>
-    <button class="primary" id="saveLayout" disabled>OK</button>
   </div>
 </div>
 
@@ -384,30 +382,39 @@ function endDrag() {
       positions[drag.id] = drag.start;
       setLayoutMsg("Displays can't overlap – moved back.");
     } else if (positions[drag.id][0] !== drag.start[0] || positions[drag.id][1] !== drag.start[1]) {
-      setDirty(true);
+      saveLayout();
     }
   }
   drag = null;
   render();
 }
 
-function setDirty(d) {
-  dirty = d;
-  $("#saveLayout").disabled = !d;
-  $("#revert").disabled = !d;
-  setLayoutMsg(d ? "Unsaved layout changes" : "");
-}
 function setLayoutMsg(t) { $("#layoutMsg").textContent = t; }
 
-$("#saveLayout").onclick = async () => {
-  await api("/api/layout", { name: $("#layoutName").value, pos: positions });
-  setDirty(false);
-  setLayoutMsg("Layout saved and shared with all connected computers");
-  setTimeout(() => !dirty && setLayoutMsg(""), 3000);
+// The layout is saved (and shared with every connected computer) as soon as a
+// group of displays is dropped or the name is edited - no OK / Revert.
+let layoutMsgTimer = null;
+async function saveLayout() {
+  dirty = true;                       // keep the 1.5 s poll from redrawing mid-save
+  try {
+    await api("/api/layout", { name: $("#layoutName").value, pos: positions });
+    setLayoutMsg("Saved ✓ – shared with all connected computers");
+  } catch (e) {
+    setLayoutMsg("Could not save the layout: " + e.message);
+  } finally {
+    dirty = false;
+  }
+  clearTimeout(layoutMsgTimer);
+  layoutMsgTimer = setTimeout(() => setLayoutMsg(""), 2500);
   refresh(true);
-};
-$("#revert").onclick = () => { setDirty(false); refresh(true); };
-$("#layoutName").addEventListener("input", () => setDirty(true));
+}
+let nameTimer = null;
+$("#layoutName").addEventListener("input", () => {
+  dirty = true;
+  clearTimeout(nameTimer);
+  nameTimer = setTimeout(saveLayout, 700);
+});
+$("#layoutName").addEventListener("change", () => { clearTimeout(nameTimer); saveLayout(); });
 $("#homeBtn").onclick = () => api("/api/home", {});
 
 // ---------------------------------------------------------------- refresh

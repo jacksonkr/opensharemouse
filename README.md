@@ -94,7 +94,7 @@ console window. `opensharemouse --uninstall` removes the shortcuts again.
 The computers find each other on the local network; the tray / Dock icon turns
 green when they connect. Clicking the icon opens the **Display Manager** in
 your browser (also at `http://127.0.0.1:24852/` while OpenShareMouse runs). Drag a
-computer's group of displays to where it sits on your desk, then press **OK**.
+computer's group of displays to where it sits on your desk; it's saved the moment you let go.
 Edges snap together; the pointer only crosses where displays touch. The layout
 is shared with all connected computers.
 
