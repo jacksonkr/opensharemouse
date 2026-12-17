@@ -339,3 +339,12 @@ def test_select_all_by_position():
     assert t("ctrl_l", "system", "windows", "macos") == "ctrl_l"
     # same OS: never translated
     assert t("alt_l", "macos", "windows", "windows") == "alt_l"
+
+
+def test_fast_move_past_edge_crosses(pair):
+    """Windows reports a fast move's target position, already past the edge."""
+    a, b = pair
+    assert a.on_mouse_move(1960, 540, 0, 0) is True     # 40 px beyond the right edge
+    assert a.mode == Mode.CONTROLLING
+    assert wait_for(lambda: b.mode == Mode.CONTROLLED)
+    assert events(b, "move")[0][1] == 1                  # still enters at B's edge

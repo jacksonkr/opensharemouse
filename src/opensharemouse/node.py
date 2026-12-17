@@ -644,10 +644,8 @@ class Node:
             self._on_enter(pid, float(msg["x"]), float(msg["y"]))
             self._enter_t = time.monotonic()
             c = self.conns.get(pid)
-            sent = msg.get("ts")
-            lag = f", sent {max(0.0, time.time() - float(sent)) * 1000:.0f} ms ago" if sent else ""
-            log.info("Pointer arrived from %s (placed in %.0f ms%s)",
-                     c.peer.name if c else pid, (self._enter_t - t0) * 1000, lag)
+            log.info("Pointer arrived from %s (placed in %.0f ms)",
+                     c.peer.name if c else pid, (self._enter_t - t0) * 1000)
             return
         if t == "exit":
             with self._lock:
@@ -803,7 +801,7 @@ class Node:
             self.target = pid
             self._set_mode(Mode.CONTROLLING)
             self.backend.begin_capture()
-        self._send(pid, {"t": "enter", "x": tx, "y": ty, "ts": time.time()})
+        self._send(pid, {"t": "enter", "x": tx, "y": ty})
         if self.cfg.hide_cursor:
             self._call_later(lambda: self.backend.set_cursor_hidden(True)
                              if self.mode == Mode.CONTROLLING else None)
@@ -872,7 +870,15 @@ class Node:
         if mod and mod not in {generic(k) for k in self._held}:
             return False
         screens = self.screens
-        for side in geometry.SIDES:
+        sides = geometry.SIDES
+        if not geometry.on_screen(screens, x, y):
+            # A fast move reports where the pointer *would* go, past the edge,
+            # before the OS holds it at the edge: use the edge point it overshot.
+            cx, cy = geometry.clamp(screens, x, y)
+            sides = [s for s, beyond in (("left", x < cx), ("right", x > cx),
+                                         ("top", y < cy), ("bottom", y > cy)) if beyond]
+            x, y = cx, cy
+        for side in sides:
             if not geometry.at_edge(screens, x, y, side) or self._in_corner(x, y, side):
                 continue
             hit = world.find_neighbor(self.id, x, y, side, inset=1)
