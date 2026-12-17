@@ -5,8 +5,12 @@ and macOS computers on the same network. Move the pointer off the edge of one
 screen and it appears on the other computer; type, click, scroll and copy/paste
 text as if it were one machine.
 
-A free alternative to commercial tools such as ShareMouse or Synergy. Not
-affiliated with or endorsed by them.
+**Inspired by [ShareMouse](https://www.sharemouse.com/).** OpenShareMouse is an
+independent, free and open-source project modeled on ShareMouse's way of
+working: the shared Display Manager, the settings layout and the switching
+behavior. It is not affiliated with, endorsed by, or sponsored by ShareMouse or
+its developers. If you need a supported commercial product, check out
+ShareMouse.
 
 > Status: **0.3 – early**. Mouse, keyboard and text clipboard work. File
 > copy/paste and drag & drop between computers are next on the roadmap.
