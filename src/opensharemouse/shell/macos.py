@@ -101,6 +101,12 @@ class MacShell(Shell):
         state, tip = self.status()
         if self._status_item is not None:
             self._status_item.setTitle_(tip.split("\n")[0])
+        # a file copy in progress shows its percentage on the Dock icon
+        extra = tip.split("\n")[1] if "\n" in tip else ""
+        badge = extra.rsplit(" ", 1)[-1] if extra.startswith("Receiving") else ""
+        if badge != getattr(self, "_badge", ""):
+            self._badge = badge
+            self._app.dockTile().setBadgeLabel_(badge or None)
         if state != self._state and state in self._images:
             self._app.setApplicationIconImage_(self._images[state])
             self._state = state

@@ -261,6 +261,9 @@ def main(argv: list | None = None) -> int:
         else:
             text = "OpenShareMouse – looking for other computers…"
             state = "connecting"
+        extra = node.transfer_text()
+        if extra:
+            text += "\n" + extra
         return state, text
 
     shell = create_shell("none" if args.no_tray else "auto", path.parent / "icons",

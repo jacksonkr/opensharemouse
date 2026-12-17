@@ -12,8 +12,8 @@ behavior. It is not affiliated with, endorsed by, or sponsored by ShareMouse or
 its developers. If you need a supported commercial product, check out
 ShareMouse.
 
-> Status: **0.3 – early**. Mouse, keyboard and text clipboard work. File
-> copy/paste and drag & drop between computers are next on the roadmap.
+> Status: **0.4 – early**. Mouse, keyboard, text clipboard and file copy/paste
+> work. Drag & drop between computers is next on the roadmap.
 
 ## Features
 
@@ -34,6 +34,7 @@ ShareMouse.
 - Optional: jump the pointer across gaps between displays in the direction it's moving, and wrap
   it around left/right and top/bottom (off by default)
 - Text clipboard shared automatically (copy on one, paste on the other)
+- Copy files and folders in Explorer or Finder, paste them on the other computer
 - Automatic discovery on the local network, or fixed IP addresses
 - Every computer can control every other: just use whichever mouse is at hand
 - Encrypted link (AES-256-GCM, key derived from a shared password)
@@ -133,6 +134,10 @@ hands the pointer back, or on to the next computer in the layout.
 - Network: TCP with length-prefixed frames; a handshake mixes random nonces from
   both sides into per-direction AES-GCM keys derived (scrypt + HKDF) from the
   password. Wrong password = no connection.
+- Copied files are *offered* to the other computers, which pull them over a
+  separate encrypted connection (so a big copy never makes the mouse lag) into a
+  temporary folder and put them on their own clipboard. Copies up to 100 MB are
+  fetched at once; bigger ones when the pointer arrives, where you'd paste them.
 
 ## Development
 
@@ -149,7 +154,7 @@ backend, so they never touch your real mouse or keyboard.
 - [x] Mouse and keyboard sharing, Windows ⇄ macOS
 - [x] Text clipboard
 - [x] Display Manager with shared layout and settings page
-- [ ] Copy/paste files between computers
+- [x] Copy/paste files between computers
 - [ ] Drag & drop files across screens
 - [x] Tray / Dock status icon, start at login
 - [ ] Signed, standalone Windows and macOS apps

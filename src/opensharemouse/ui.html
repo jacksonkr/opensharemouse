@@ -165,6 +165,14 @@
           <div class="row soon"><input type="checkbox" disabled> Allow Drag &amp; Drop (files)</div>
           <div class="row"><input type="checkbox" id="s_clipboard" data-key="clipboard">
             <label for="s_clipboard">Share clipboard text automatically</label></div>
+          <div class="row"><input type="checkbox" id="s_share_files" data-key="share_files">
+            <label for="s_share_files">Copy &amp; paste files between computers</label></div>
+          <div class="row">Copy up to <input type="number" data-key="files_max_mb" min="1" max="1000000"
+            style="width:80px"> MB at a time</div>
+          <div class="row">Fetch copies up to <input type="number" data-key="files_prefetch_mb" min="0"
+            max="1000000" style="width:80px"> MB at once; bigger ones when the pointer arrives</div>
+          <div class="note">Copy files in Explorer or Finder, then paste on the other computer.
+            Received files are kept in a temporary folder until you copy something else.</div>
         </fieldset>
         <fieldset><legend>Keyboard shortcuts</legend>
           <div class="row"><input type="radio" name="shortcuts" id="sc_system" value="system">
@@ -427,7 +435,8 @@ async function refresh(force) {
   const mode = s.mode === "controlling" ? ` · controlling ${escapeHtml(s.other || "")}`
     : s.mode === "controlled" ? ` · controlled by ${escapeHtml(s.other || "")}` : "";
   $("#status").innerHTML = `<span class="dot ${online.length ? "on" : ""}"></span>`
-    + (online.length ? "Connected to " + online.map(escapeHtml).join(", ") : "Waiting for other computers…") + mode;
+    + (online.length ? "Connected to " + online.map(escapeHtml).join(", ") : "Waiting for other computers…") + mode
+    + (s.transfer ? ` · ${escapeHtml(s.transfer)}` : "");
   if (!dirty && !drag || force) {
     positions = {};
     s.machines.forEach(m => { if (m.pos) positions[m.id] = m.pos.slice(); });

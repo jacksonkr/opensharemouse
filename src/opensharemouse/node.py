@@ -690,6 +690,21 @@ class Node:
                  fx.describe(offer["names"], offer["count"], offer["size"]))
         self._maybe_fetch(here=False)
 
+    def transfer_text(self) -> Optional[str]:
+        """A line about the latest file copy, while it is news."""
+        t = self.transfer
+        if not t:
+            return None
+        if t["state"] == "receiving":
+            pct = 100 * t["done"] // t["total"] if t["total"] else 0
+            return f"Receiving {t['what']} from {t['from']}: {pct}%"
+        age = time.time() - t.get("at", 0)
+        if t["state"] == "done" and age < 15:
+            return f"{t['what']} ready to paste"
+        if t["state"] == "failed" and age < 60:
+            return f"Could not receive {t['what']}: {t.get('error', '')}"
+        return None
+
     def _pointer_arrived(self) -> None:
         """The pointer is now on this computer: get offered files the user may paste."""
         if self._incoming is not None:
@@ -1271,7 +1286,7 @@ class Node:
                 "discovered": [{"id": pid, "name": n, "ip": ip}
                                for pid, (ip, _p, n, _s) in self._discovered.items()],
                 "port": self.listen_port,
-                "transfer": self.transfer,
+                "transfer": self.transfer_text(),
             }
 
     def ui_update_settings(self, changes: dict) -> bool:
