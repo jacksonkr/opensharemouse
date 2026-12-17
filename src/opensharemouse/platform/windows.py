@@ -206,6 +206,7 @@ class WindowsBackend(Backend):
         self._hidden = False
         self._wheel_rem = [0.0, 0.0]
         self._clip_hwnd = None
+        self._overlay = None
         self._last_hook_event = time.monotonic()
 
     # -- lifecycle ---------------------------------------------------------
@@ -368,6 +369,12 @@ class WindowsBackend(Backend):
     def end_capture(self, x: float, y: float) -> None:
         self._capturing = False
         user32.SetCursorPos(int(round(x)), int(round(y)))
+
+    def show_locator(self, spot, arrows, follow) -> None:
+        if self._overlay is None:
+            from .overlay_windows import Overlay
+            self._overlay = Overlay()
+        self._overlay.show(spot, arrows, follow, self.screens())
 
     def warp_cursor(self, x: float, y: float) -> None:
         user32.SetCursorPos(int(round(x)), int(round(y)))

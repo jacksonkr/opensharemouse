@@ -40,6 +40,7 @@ from .crypto import AuthError, derive_psk, group_tag
 from .discovery import Discovery
 from .geometry import Rect
 from .keymap import MODIFIERS, generic, translate_modifier
+from .locate import Gestures
 from .platform.base import Backend
 from .protocol import Connection, ProtocolError
 
@@ -56,6 +57,8 @@ SETTINGS_LIVE = {  # settings the UI may change, applied immediately
     "scroll_speed": float, "invert_scroll": bool, "hide_cursor": bool,
     "prevent_corners": bool, "corner_size": int, "switch_modifier": str,
     "panic_key": str, "panic_double_press": bool, "auto_restart_on_update": bool,
+    "highlight_pointer": bool, "highlight_shake": bool, "highlight_ctrl": bool,
+    "highlight_esc": bool,
 }
 SETTINGS_RESTART = {  # need a restart to take effect
     "name": str, "password": str, "port": int, "discovery": bool, "ui_port": int,
@@ -154,6 +157,8 @@ class Node:
         self._enter_t = 0.0            # when the pointer last arrived here
         self._trail: list = []         # recent local positions (direction of travel)
         self._ctrail: list = []        # recent injected deltas while controlled
+        self._gestures = Gestures(self._gesture_enabled)
+        self._last_xy: Optional[tuple] = None
 
         # observers (used by tests / future UI)
         self.on_state_change: Optional[Callable[[Mode], None]] = None
@@ -667,6 +672,12 @@ class Node:
                 if self.mode == Mode.CONTROLLING and self.target == pid:
                     self._go_home(center=False, notify=False)
             return
+        if t == "locate":
+            self._spot()
+            return
+        if t == "spot":
+            self._show_spot(float(msg["x"]), float(msg["y"]), pid)
+            return
         if t == "clip":
             if self.cfg.clipboard:
                 self._clip_in.put(str(msg["text"]))
@@ -875,6 +886,48 @@ class Node:
         if notify and pid:
             self._send(pid, {"t": "exit"})
 
+    # -- "where is my pointer?" ---------------------------------------------------
+    def _gesture_enabled(self, kind: str) -> bool:
+        return bool(self.cfg.highlight_pointer and getattr(self.cfg, "highlight_" + kind, False))
+
+    def locate_pointer(self) -> None:
+        """Spotlight the pointer, on whichever computer it is, and point every
+        display of every computer at it."""
+        with self._lock:
+            target = self.target if self.mode == Mode.CONTROLLING else None
+        if target:
+            self._send(target, {"t": "locate"})   # the pointer's owner knows where it is
+        else:
+            self._spot()
+
+    def _spot(self) -> None:
+        """We own the pointer: tell everyone where it is."""
+        x, y = self._vpos if self.mode == Mode.CONTROLLED else self.backend.cursor_pos()
+        world = self.world
+        if self.id not in world.machines:
+            return
+        gx, gy = world.to_global(self.id, x, y)
+        self._broadcast({"t": "spot", "x": gx, "y": gy})
+        self._show_spot(gx, gy, self.id)
+
+    def _show_spot(self, gx: float, gy: float, owner: str) -> None:
+        if not self.cfg.highlight_pointer:
+            return
+        world = self.world
+        if self.id not in world.machines:
+            return
+        lx, ly = world.to_local(self.id, gx, gy)
+        mine = owner == self.id
+        arrows = [(r, (lx, ly)) for r in self.screens if not (mine and r.contains(lx, ly))]
+        try:
+            self.backend.show_locator((lx, ly) if mine else None, arrows,
+                                      self._pointer_now if mine else None)
+        except Exception:
+            log.exception("showing the pointer highlight")
+
+    def _pointer_now(self) -> tuple:
+        return self._vpos if self.mode == Mode.CONTROLLED else self.backend.cursor_pos()
+
     def go_home(self) -> None:
         with self._lock:
             self._go_home(center=True, notify=True)
@@ -884,6 +937,14 @@ class Node:
     # =====================================================================
     def on_mouse_move(self, x: float, y: float, dx: float, dy: float) -> bool:
         mode = self.mode
+        if mode == Mode.CONTROLLING:
+            shaken = self._gestures.move(dx, dy)
+            self._last_xy = None
+        else:
+            last, self._last_xy = self._last_xy, (x, y)
+            shaken = bool(last) and self._gestures.move(x - last[0], y - last[1])
+        if shaken:
+            self._call_later(self.locate_pointer)
         if mode == Mode.CONTROLLING:
             if dx or dy:
                 self._out.put(("send", self.target, {"t": "m", "x": dx, "y": dy}))
@@ -992,6 +1053,8 @@ class Node:
             self._held.add(name)
         else:
             self._held.discard(name)
+        if self._gestures.key(name, down, repeat):
+            self._call_later(self.locate_pointer)   # runs after a panic "go home"
 
         if down and controlling and self._panic_pressed(name, repeat):
             log.info("Panic key pressed: pointer back to this computer")

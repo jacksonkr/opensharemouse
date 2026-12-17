@@ -118,3 +118,91 @@ def test_move_coalescing():
     assert out[0][2] == {"t": "m", "x": 4, "y": 6}
     assert out[1][2]["t"] == "b"
     assert out[2][2] == {"t": "m", "x": 1, "y": 1}
+
+
+# -- locate-pointer gestures --------------------------------------------------
+class _Clock:
+    def __init__(self):
+        self.t = 100.0
+
+    def __call__(self):
+        return self.t
+
+
+def _gestures(**off):
+    from opensharemouse.locate import Gestures
+    clock = _Clock()
+    return Gestures(lambda kind: not off.get(kind), clock), clock
+
+
+def test_double_ctrl_tap():
+    g, c = _gestures()
+    assert not g.key("ctrl_l", True)
+    c.t += 0.1
+    assert not g.key("ctrl_l", False)
+    c.t += 0.2
+    g.key("ctrl_r", True)
+    c.t += 0.1
+    assert g.key("ctrl_r", False)            # second tap fires
+
+
+def test_ctrl_shortcut_is_not_a_tap():
+    g, c = _gestures()
+    for _ in range(2):                       # Ctrl+C twice
+        g.key("ctrl_l", True)
+        g.key("c", True)
+        g.key("c", False)
+        c.t += 0.1
+        assert not g.key("ctrl_l", False)
+
+
+def test_slow_or_held_ctrl_is_not_a_double_tap():
+    g, c = _gestures()
+    g.key("ctrl_l", True); c.t += 0.1; g.key("ctrl_l", False)
+    c.t += 1.0                               # too slow
+    g.key("ctrl_l", True); c.t += 0.1
+    assert not g.key("ctrl_l", False)
+    c.t += 0.1
+    g.key("ctrl_l", True); c.t += 0.8        # held too long
+    assert not g.key("ctrl_l", False)
+
+
+def test_double_escape_and_switches():
+    g, c = _gestures()
+    assert not g.key("escape", True)
+    c.t += 0.2
+    assert g.key("escape", True)
+    g2, c2 = _gestures(esc=True)             # switched off
+    g2.key("escape", True); c2.t += 0.2
+    assert not g2.key("escape", True)
+
+
+def test_escape_autorepeat_is_ignored():
+    g, c = _gestures()
+    g.key("escape", True)
+    c.t += 0.1
+    assert not g.key("escape", True, repeat=True)
+
+
+def test_shake():
+    g, c = _gestures()
+    fired = False
+    for i in range(6):                       # quick left-right strokes of 80 px
+        for _ in range(4):
+            c.t += 0.02
+            fired |= g.move(20 if i % 2 == 0 else -20, 0)
+    assert fired
+
+
+def test_jitter_and_slow_wiggle_are_not_a_shake():
+    g, c = _gestures()
+    for i in range(40):                      # tiny jitter
+        c.t += 0.01
+        assert not g.move(3 if i % 2 else -3, 1)
+    for i in range(6):                       # big strokes, but slow
+        c.t += 0.5
+        assert not g.move(100 if i % 2 == 0 else -100, 0)
+    g2, c2 = _gestures(shake=True)           # switched off
+    for i in range(10):
+        c2.t += 0.05
+        assert not g2.move(100 if i % 2 == 0 else -100, 0)

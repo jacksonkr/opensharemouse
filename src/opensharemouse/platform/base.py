@@ -58,6 +58,11 @@ class Backend:
         Called on the hook thread while not capturing."""
         raise NotImplementedError
 
+    def show_locator(self, spot, arrows, follow) -> None:
+        """Briefly (1 s) highlight the pointer.  spot: (x, y) to spotlight on
+        this computer, or None.  arrows: [(monitor Rect, (x, y) to point at)].
+        follow: None, or a function returning the pointer's current (x, y)."""
+
     def set_cursor_hidden(self, hidden: bool) -> None:
         """Cosmetic: hide/show the local pointer. Called off the hook thread."""
 

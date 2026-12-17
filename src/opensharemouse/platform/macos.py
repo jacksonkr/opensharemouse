@@ -134,6 +134,7 @@ class MacBackend(Backend):
         self._last_click = (0.0, "", 0.0, 0.0)  # time, button, x, y
         self._pb = NSPasteboard.generalPasteboard()
         self._bg_cursor_enabled = False
+        self._overlay = None
 
     # -- lifecycle ---------------------------------------------------------
     def start(self, handler: InputHandler) -> None:
@@ -290,6 +291,12 @@ class MacBackend(Backend):
         self._capturing = False
         Quartz.CGWarpMouseCursorPosition((x, y))
         Quartz.CGAssociateMouseAndMouseCursorPosition(True)
+
+    def show_locator(self, spot, arrows, follow) -> None:
+        if self._overlay is None:
+            from .overlay_macos import Overlay
+            self._overlay = Overlay()
+        self._overlay.show(spot, arrows, follow, self.screens())
 
     def warp_cursor(self, x: float, y: float) -> None:
         Quartz.CGWarpMouseCursorPosition((x, y))

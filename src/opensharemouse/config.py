@@ -76,6 +76,12 @@ class Config:
     # settings page (served on 127.0.0.1 only); 0 = port + 2
     ui_port: int = 0
 
+    # "where is my pointer?": spotlight it and point every display at it
+    highlight_pointer: bool = True
+    highlight_shake: bool = True       # shake the mouse
+    highlight_ctrl: bool = True        # tap Ctrl twice
+    highlight_esc: bool = True         # press Esc twice
+
     # restart by itself when the program files are updated
     auto_restart_on_update: bool = True
 

@@ -401,3 +401,39 @@ def test_wrap_y_onto_own_displays(pair):
     a.on_mouse_move(0, 0, 0, -400)                 # push past B's top edge
     assert wait_for(lambda: any(e[2] > 1000 for e in events(b, "move")))
     assert b.mode == Mode.CONTROLLED
+
+
+def test_locate_pointer_on_other_computer(pair):
+    a, b = pair
+    a.on_mouse_move(1919, 400, 0, 0)                     # pointer goes to B
+    assert wait_for(lambda: b.mode == Mode.CONTROLLED)
+    for _ in range(2):                                   # tap Ctrl twice on A
+        a.on_key("ctrl_l", True)
+        a.on_key("ctrl_l", False)
+    # B owns the pointer: spotlight on B at (1, 400); A's display points at it
+    assert wait_for(lambda: events(b, "locator") and events(a, "locator"))
+    assert events(b, "locator")[0][1:] == ((1, 400), 0)
+    assert events(a, "locator")[0][1:] == (None, 1)
+
+
+def test_escape_twice_brings_pointer_home_and_highlights_it(pair):
+    a, b = pair
+    a.on_mouse_move(1919, 400, 0, 0)
+    assert wait_for(lambda: b.mode == Mode.CONTROLLED)
+    a.on_key("escape", True); a.on_key("escape", False)
+    a.on_key("escape", True); a.on_key("escape", False)
+    assert wait_for(lambda: a.mode == Mode.LOCAL and events(a, "locator"))
+    spot, arrows = events(a, "locator")[-1][1:]
+    assert spot is not None and arrows == 0
+    assert wait_for(lambda: events(b, "locator"))
+    assert events(b, "locator")[-1][1:] == (None, 1)
+
+
+def test_highlight_switched_off(pair):
+    a, b = pair
+    a.ui_update_settings({"highlight_pointer": False})
+    for _ in range(2):
+        a.on_key("ctrl_l", True)
+        a.on_key("ctrl_l", False)
+    time.sleep(0.3)
+    assert not events(a, "locator") and not events(b, "locator")

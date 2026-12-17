@@ -54,6 +54,9 @@ class DummyBackend(Backend):
         self.captured = False
         self.pos = (x, y)
 
+    def show_locator(self, spot, arrows, follow) -> None:
+        self._record("locator", spot and (round(spot[0]), round(spot[1])), len(arrows))
+
     def warp_cursor(self, x, y) -> None:
         self.pos = (x, y)
         self._record("warp", round(x), round(y))

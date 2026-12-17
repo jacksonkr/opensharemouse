@@ -28,6 +28,11 @@ ShareMouse.
   - **All macOS**: Cmd+C everywhere
 - Status icon in the Windows tray / macOS Dock: green check when connected, radio waves while
   connecting; its menu opens the Display Manager, brings the pointer home, restarts or quits
+- **Find the pointer**: shake the mouse, press Ctrl twice or Esc twice, and the pointer gets a
+  spotlight for a second while every display on every computer shows an arrow pointing to it
+  (on by default)
+- Optional: jump the pointer across gaps between displays in the direction it's moving, and wrap
+  it around left/right and top/bottom (off by default)
 - Text clipboard shared automatically (copy on one, paste on the other)
 - Automatic discovery on the local network, or fixed IP addresses
 - Every computer can control every other: just use whichever mouse is at hand
