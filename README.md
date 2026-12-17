@@ -12,8 +12,8 @@ behavior. It is not affiliated with, endorsed by, or sponsored by ShareMouse or
 its developers. If you need a supported commercial product, check out
 ShareMouse.
 
-> Status: **0.4 – early**. Mouse, keyboard, text clipboard and file copy/paste
-> work. Drag & drop between computers is next on the roadmap.
+> Status: **0.4 – early**. Mouse, keyboard, clipboard (text, formatting,
+> images) and file copy/paste work. Drag & drop between computers is next on the roadmap.
 
 ## Features
 
@@ -33,7 +33,7 @@ ShareMouse.
   (on by default)
 - Optional: jump the pointer across gaps between displays in the direction it's moving, and wrap
   it around left/right and top/bottom (off by default)
-- Text clipboard shared automatically (copy on one, paste on the other)
+- Clipboard shared automatically: text, formatting (HTML/RTF) and images
 - Copy files and folders in Explorer or Finder, paste them on the other computer
 - Automatic discovery on the local network, or fixed IP addresses
 - Every computer can control every other: just use whichever mouse is at hand
@@ -138,6 +138,7 @@ hands the pointer back, or on to the next computer in the layout.
   separate encrypted connection (so a big copy never makes the mouse lag) into a
   temporary folder and put them on their own clipboard. Copies up to 100 MB are
   fetched at once; bigger ones when the pointer arrives, where you'd paste them.
+  Copied images take the same route, as PNG.
 
 ## Development
 
@@ -152,7 +153,7 @@ backend, so they never touch your real mouse or keyboard.
 ## Roadmap
 
 - [x] Mouse and keyboard sharing, Windows ⇄ macOS
-- [x] Text clipboard
+- [x] Clipboard: text, formatting and images
 - [x] Display Manager with shared layout and settings page
 - [x] Copy/paste files between computers
 - [ ] Drag & drop files across screens
