@@ -31,6 +31,7 @@ class DummyBackend(Backend):
         self._formats: dict = {}
         self._clip_seq = 0
         self._lock = threading.Lock()
+        self.locked = False
 
     def _record(self, *ev) -> None:
         with self._lock:
@@ -42,6 +43,9 @@ class DummyBackend(Backend):
 
     def stop(self) -> None:
         pass
+
+    def screen_locked(self) -> bool:
+        return self.locked
 
     def screens(self):
         return list(self._screens)

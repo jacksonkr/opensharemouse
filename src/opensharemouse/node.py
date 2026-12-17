@@ -18,7 +18,7 @@ pointer back.
 Messages (dicts with "t"):
   controller -> target : enter{x,y} exit m{x,y} b{b,d} w{x,y} k{k,d}
   target -> controller : leave{to,x,y}  release
-  either way           : screens{rects} layout{layout} clip{text} ping
+  either way           : screens{rects} layout{layout} clip{text} ping locked{v}
                          files{id,names,count,size,port}  (an offer; see files.py)
 """
 
@@ -55,6 +55,7 @@ PING_INTERVAL = 1.0
 SCREEN_REFRESH = 2.0
 CLIPBOARD_POLL = 0.3
 DOUBLE_PRESS = 0.5       # seconds between the two presses of the panic key
+WAKE_GAP = 5.0           # a heartbeat this late means the computer was asleep
 
 SETTINGS_LIVE = {  # settings the UI may change, applied immediately
     "clipboard": bool, "mouse_speed": float,
@@ -199,6 +200,8 @@ class Node:
         self._gestures = Gestures(self._gesture_enabled)
         self.restart_pending = False   # a saved setting only takes effect after a restart
         self._last_xy: Optional[tuple] = None
+        self.locked = False            # this computer's screen is locked
+        self._peer_locked: set = set() # ...and which others are
 
         # observers (used by tests / future UI)
         self.on_state_change: Optional[Callable[[Mode], None]] = None
@@ -397,6 +400,8 @@ class Node:
         threading.Thread(target=self._recv_loop, args=(conn,), daemon=True, name="osm-recv").start()
         self._send(pid, {"t": "screens", "rects": [list(r) for r in self.screens]})
         self._send(pid, {"t": "layout", "layout": self.cfg.layout})
+        if self.locked:
+            self._send(pid, {"t": "locked", "v": True})
 
     def _recv_loop(self, conn: Connection) -> None:
         reason = "closed"
@@ -423,6 +428,7 @@ class Node:
             if self.conns.get(pid) is not conn:
                 return  # a replaced duplicate link; the peer is still connected
             del self.conns[pid]
+            self._peer_locked.discard(pid)
             self._rebuild_world()
             if not self._stop.is_set():
                 log.warning("Disconnected from %s: %s", conn.peer.name, reason)
@@ -581,7 +587,13 @@ class Node:
 
     def _heartbeat_loop(self) -> None:
         last_screens = 0.0
+        last_beat = time.time()
         while not self._stop.wait(PING_INTERVAL):
+            now_wall = time.time()
+            if now_wall - last_beat > PING_INTERVAL + WAKE_GAP:
+                self._on_wake(now_wall - last_beat)
+            last_beat = now_wall
+            self._check_locked()
             for pid in list(self.conns):
                 self._send(pid, {"t": "ping", "ts": time.monotonic()})
             try:
@@ -602,6 +614,35 @@ class Node:
                         self._broadcast({"t": "screens", "rects": [list(r) for r in s]})
                 except Exception:
                     log.exception("reading screen layout")
+
+    def _on_wake(self, slept: float) -> None:
+        """The computer slept (or the process was frozen): links are probably
+        dead; drop them now and reconnect at once instead of waiting."""
+        log.info("Woke up after %.0f s; reconnecting", slept)
+        for c in list(self.conns.values()):
+            c.close()
+        self._next_dial.clear()
+        self._dial_backoff.clear()
+
+    def _check_locked(self) -> None:
+        try:
+            locked = bool(self.backend.screen_locked())
+        except Exception:
+            log.exception("checking the lock screen")
+            return
+        if locked == self.locked:
+            return
+        self.locked = locked
+        log.info("Screen %s", "locked" if locked else "unlocked")
+        self._broadcast({"t": "locked", "v": locked})
+        if not locked:
+            return
+        # Never leave the pointer on (or driven from) a locked screen.
+        with self._lock:
+            if self.mode == Mode.CONTROLLING:
+                self._go_home(center=False, notify=True)
+                return
+        self._take_back()
 
     # =====================================================================
     # clipboard
@@ -930,6 +971,12 @@ class Node:
         if t == "screens":
             self._on_peer_screens(pid, _rects(msg.get("rects")))
             return
+        if t == "locked":
+            if msg.get("v"):
+                self._peer_locked.add(pid)
+            else:
+                self._peer_locked.discard(pid)
+            return
         if t == "layout":
             self._on_peer_layout(msg.get("layout"))
             return
@@ -1225,8 +1272,8 @@ class Node:
             if not geometry.at_edge(screens, x, y, side) or self._in_corner(x, y, side):
                 continue
             hit = world.find_target(self.id, x, y, side, direction, inset=1, **opts)
-            if not hit:
-                continue
+            if not hit or hit[0] in self._peer_locked:
+                continue      # nothing there, or a locked screen
             if hit[0] == self.id:             # jumped / wrapped onto our own displays
                 self._trail = []
                 self.backend.warp_cursor(hit[1], hit[2])

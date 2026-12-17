@@ -160,6 +160,10 @@ shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 _sig(shell32.DragQueryFileW, [wt.HANDLE, wt.UINT, wt.LPWSTR, wt.UINT], wt.UINT)
 _sig(user32.RegisterClipboardFormatW, [wt.LPCWSTR], wt.UINT)
 _sig(kernel32.GlobalSize, [wt.HGLOBAL], ctypes.c_size_t)
+_sig(user32.OpenInputDesktop, [wt.DWORD, wt.BOOL, wt.DWORD], wt.HANDLE)
+_sig(user32.CloseDesktop, [wt.HANDLE])
+_sig(user32.GetUserObjectInformationW, [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD,
+                                        ctypes.POINTER(wt.DWORD)])
 
 
 def _make_dpi_aware() -> None:
@@ -270,6 +274,22 @@ class WindowsBackend(Backend):
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
         self._remove_hooks()
+
+    def screen_locked(self) -> bool:
+        # While locked (or at Ctrl+Alt+Del / UAC) input goes to another desktop,
+        # which a normal program may not open.
+        hdesk = user32.OpenInputDesktop(0, False, 0x0100)   # DESKTOP_SWITCHDESKTOP
+        if not hdesk:
+            return True
+        try:
+            buf = ctypes.create_unicode_buffer(64)
+            needed = wt.DWORD()
+            if not user32.GetUserObjectInformationW(hdesk, 2, buf, ctypes.sizeof(buf),
+                                                    ctypes.byref(needed)):   # UOI_NAME
+                return False
+            return buf.value.lower() != "default"
+        finally:
+            user32.CloseDesktop(hdesk)
 
     def health_check(self) -> None:
         """Windows silently drops low-level hooks that respond too slowly.

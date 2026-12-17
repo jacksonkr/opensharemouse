@@ -66,6 +66,10 @@ class Backend:
     def set_cursor_hidden(self, hidden: bool) -> None:
         """Cosmetic: hide/show the local pointer. Called off the hook thread."""
 
+    def screen_locked(self) -> bool:
+        """Is this computer showing its lock / login screen?  (Polled each second.)"""
+        return False
+
     def health_check(self) -> None:
         """Called every second; repair hooks the OS may have dropped."""
 

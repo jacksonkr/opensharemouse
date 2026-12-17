@@ -546,3 +546,34 @@ def test_plain_text_still_plain(pair):
     a.backend.user_copies("plain")
     assert wait_for(lambda: b.backend.get_clipboard_text() == "plain")
     assert events(b, "clipboard") and not events(b, "clipboard_formats")
+
+
+# --- lock screen and sleep ------------------------------------------------------------
+def test_locking_the_controlled_computer_returns_the_pointer(pair):
+    a, b = pair
+    a.on_mouse_move(1919, 540, 0, 0)
+    assert wait_for(lambda: b.mode == Mode.CONTROLLED)
+    b.backend.locked = True
+    assert wait_for(lambda: a.mode == Mode.LOCAL and not a.backend.captured, timeout=4)
+    assert b.mode == Mode.LOCAL
+
+
+def test_pointer_does_not_cross_onto_a_locked_screen(pair):
+    a, b = pair
+    b.backend.locked = True
+    assert wait_for(lambda: b.id in a._peer_locked, timeout=4)
+    a.on_mouse_move(1919, 540, 0, 0)
+    assert a.mode == Mode.LOCAL
+    b.backend.locked = False
+    assert wait_for(lambda: b.id not in a._peer_locked, timeout=4)
+    a.on_mouse_move(1919, 540, 0, 0)
+    assert a.mode == Mode.CONTROLLING
+
+
+def test_waking_from_sleep_reconnects(pair):
+    a, b = pair
+    old = a.conns[b.id]
+    a._on_wake(120)
+    assert old.closed
+    assert wait_for(lambda: b.id in a.conns and a.conns[b.id] is not old
+                    and a.id in b.conns, timeout=8)

@@ -195,6 +195,11 @@ class MacBackend(Backend):
         self._ready.set()
         Quartz.CFRunLoopRun()
 
+    def screen_locked(self) -> bool:
+        with objc.autorelease_pool():
+            d = Quartz.CGSessionCopyCurrentDictionary()
+            return bool(d and d.get("CGSSessionScreenIsLocked"))
+
     def health_check(self) -> None:
         if self._tap is not None and not Quartz.CGEventTapIsEnabled(self._tap):
             log.warning("Event tap was disabled by macOS; re-enabling")
