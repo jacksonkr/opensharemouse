@@ -28,6 +28,7 @@ class DummyBackend(Backend):
         self.captured = False
         self._clip = ""
         self._clip_files = None
+        self._formats: dict = {}
         self._clip_seq = 0
         self._lock = threading.Lock()
 
@@ -82,23 +83,32 @@ class DummyBackend(Backend):
         return self._clip
 
     def set_clipboard_text(self, text) -> None:
-        self._clip, self._clip_files = text, None
+        self._clip, self._clip_files, self._formats = text, None, {}
         self._clip_seq += 1
         self._record("clipboard", text)
+
+    def get_clipboard_formats(self):
+        return dict(self._formats)
+
+    def set_clipboard_formats(self, formats) -> None:
+        self._clip, self._clip_files = formats.get("text") or "", None
+        self._formats = {k: v for k, v in formats.items() if k != "text"}
+        self._clip_seq += 1
+        self._record("clipboard_formats", dict(formats))
 
     def get_clipboard_files(self):
         return self._clip_files
 
     def set_clipboard_files(self, paths) -> None:
-        self._clip, self._clip_files = "", list(paths)
+        self._clip, self._clip_files, self._formats = "", list(paths), {}
         self._clip_seq += 1
         self._record("clipboard_files", list(paths))
 
     # test helper: simulate the user copying something
-    def user_copies(self, text: str) -> None:
-        self._clip, self._clip_files = text, None
+    def user_copies(self, text: str, **formats) -> None:
+        self._clip, self._clip_files, self._formats = text, None, formats
         self._clip_seq += 1
 
     def user_copies_files(self, paths) -> None:
-        self._clip, self._clip_files = "", list(paths)
+        self._clip, self._clip_files, self._formats = "", list(paths), {}
         self._clip_seq += 1

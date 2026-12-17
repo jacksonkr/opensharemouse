@@ -93,6 +93,15 @@ class Backend:
     def set_clipboard_text(self, text: str) -> None:
         raise NotImplementedError
 
+    def get_clipboard_formats(self) -> dict:
+        """Richer clipboard contents besides plain text: any of
+        {"html": str, "rtf": str, "png": bytes}."""
+        return {}
+
+    def set_clipboard_formats(self, formats: dict) -> None:
+        """Replace the clipboard with "text" plus any of html / rtf / png."""
+        self.set_clipboard_text(formats.get("text") or "")
+
     def get_clipboard_files(self) -> Optional[list]:
         """Paths of files/folders copied in Explorer or Finder, or None."""
         return None

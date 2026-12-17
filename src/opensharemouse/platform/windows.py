@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import re
 import threading
 import time
 from ctypes import wintypes as wt
 from typing import Optional
 
+from .. import imaging
 from ..geometry import Rect
 from ..keymap import NAME_TO_WIN_SCAN, NAME_TO_WIN_VK, WIN_SCAN_TO_NAME, WIN_VK_TO_NAME
 from .base import INJECT_MAGIC, Backend, InputHandler
@@ -59,6 +61,9 @@ SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 7
 
 CF_UNICODETEXT = 13
 CF_HDROP = 15
+CF_BITMAP = 2
+CF_DIB = 8
+CF_DIBV5 = 17
 DROPEFFECT_COPY = 1
 GMEM_MOVEABLE = 0x0002
 HWND_MESSAGE = wt.HWND(-3)
@@ -154,6 +159,7 @@ _sig(kernel32.GlobalFree, [wt.HGLOBAL], wt.HGLOBAL)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 _sig(shell32.DragQueryFileW, [wt.HANDLE, wt.UINT, wt.LPWSTR, wt.UINT], wt.UINT)
 _sig(user32.RegisterClipboardFormatW, [wt.LPCWSTR], wt.UINT)
+_sig(kernel32.GlobalSize, [wt.HGLOBAL], ctypes.c_size_t)
 
 
 def _make_dpi_aware() -> None:
@@ -522,6 +528,78 @@ class WindowsBackend(Backend):
         finally:
             user32.CloseClipboard()
 
+    # -- formatted text and images ------------------------------------------------
+    def _fmt(self, name: str) -> int:
+        return user32.RegisterClipboardFormatW(name)
+
+    @staticmethod
+    def _read(fmt: int) -> Optional[bytes]:
+        """Bytes of a clipboard format (clipboard already open)."""
+        if not user32.IsClipboardFormatAvailable(fmt):
+            return None
+        h = user32.GetClipboardData(fmt)
+        if not h:
+            return None
+        size = kernel32.GlobalSize(h)
+        p = kernel32.GlobalLock(h)
+        if not p:
+            return None
+        try:
+            return ctypes.string_at(p, size)
+        finally:
+            kernel32.GlobalUnlock(h)
+
+    def get_clipboard_formats(self) -> dict:
+        out: dict = {}
+        if not self._open_clipboard():
+            return out
+        try:
+            html = self._read(self._fmt("HTML Format"))
+            if html:
+                out["html"] = _html_from_cf(html)
+            rtf = self._read(self._fmt("Rich Text Format"))
+            if rtf:
+                out["rtf"] = rtf.split(b"\0", 1)[0].decode("latin-1")
+            png = self._read(self._fmt("PNG"))
+            if not png and not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
+                # only a bitmap (screenshots, "Copy image"): convert it
+                dib = self._read(CF_DIBV5) or self._read(CF_DIB)
+                png = imaging.dib_to_png(dib) if dib else None
+            if png and imaging.png_size(png):
+                out["png"] = png
+        finally:
+            user32.CloseClipboard()
+        return {k: v for k, v in out.items() if v}
+
+    def set_clipboard_formats(self, formats: dict) -> None:
+        items = []
+        text = formats.get("text")
+        if text:
+            t = text.replace("\r\n", "\n").replace("\n", "\r\n")
+            items.append((CF_UNICODETEXT, (t + "\0").encode("utf-16-le")))
+        if formats.get("html"):
+            items.append((self._fmt("HTML Format"), _html_to_cf(formats["html"])))
+        if formats.get("rtf"):
+            items.append((self._fmt("Rich Text Format"),
+                          formats["rtf"].encode("latin-1", "replace") + b"\0"))
+        png = formats.get("png")
+        hbm = _png_to_hbitmap(png) if png else None
+        if png:
+            items.append((self._fmt("PNG"), png))
+        if not self._open_clipboard():
+            log.warning("Could not open the clipboard (another app is holding it)")
+            return
+        try:
+            user32.EmptyClipboard()
+            for fmt, data in items:
+                h = self._global(data)
+                if h and not user32.SetClipboardData(fmt, h):
+                    kernel32.GlobalFree(h)
+            if hbm and not user32.SetClipboardData(CF_BITMAP, hbm):
+                gdi32.DeleteObject(hbm)
+        finally:
+            user32.CloseClipboard()
+
     def get_clipboard_files(self) -> Optional[list]:
         if not user32.IsClipboardFormatAvailable(CF_HDROP):
             return None
@@ -569,3 +647,82 @@ class WindowsBackend(Backend):
                     kernel32.GlobalFree(h)
         finally:
             user32.CloseClipboard()
+
+
+# -- helpers: the Windows "HTML Format" and decoding PNG with GDI+ -------------------
+def _html_from_cf(raw: bytes) -> str:
+    """The HTML inside a CF_HTML block (a header with byte offsets, then HTML)."""
+    raw = raw.split(b"\0", 1)[0]
+    head = raw[:600].decode("ascii", "replace")
+    offs = {}
+    for key in ("StartHTML", "EndHTML", "StartFragment", "EndFragment"):
+        m = re.search(key + r":(-?\d+)", head)
+        if m:
+            offs[key] = int(m.group(1))
+    start, end = offs.get("StartHTML", -1), offs.get("EndHTML", -1)
+    if start < 0 or end <= start:
+        start, end = offs.get("StartFragment", 0), offs.get("EndFragment", len(raw))
+    return raw[start:end].decode("utf-8", "replace")
+
+
+def _html_to_cf(html: str) -> bytes:
+    m = re.search(r"<body[^>]*>(.*)</body>", html, re.S | re.I)
+    fragment = m.group(1) if m else html
+    pre = "<html><body>\r\n<!--StartFragment-->"
+    post = "<!--EndFragment-->\r\n</body></html>"
+    header = ("Version:0.9\r\nStartHTML:{:010d}\r\nEndHTML:{:010d}\r\n"
+              "StartFragment:{:010d}\r\nEndFragment:{:010d}\r\n")
+    hlen = len(header.format(0, 0, 0, 0))
+    body = (pre + fragment + post).encode("utf-8")
+    sf = hlen + len(pre.encode())
+    ef = sf + len(fragment.encode("utf-8"))
+    return header.format(hlen, hlen + len(body), sf, ef).encode("ascii") + body + b"\0"
+
+
+class _GdiplusStartupInput(ctypes.Structure):
+    _fields_ = [("GdiplusVersion", ctypes.c_uint32), ("DebugEventCallback", ctypes.c_void_p),
+                ("SuppressBackgroundThread", wt.BOOL), ("SuppressExternalCodecs", wt.BOOL)]
+
+
+gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+_sig(gdi32.DeleteObject, [wt.HANDLE])
+_gdiplus = None
+
+
+def _png_to_hbitmap(png: bytes):
+    """Decode a PNG with GDI+ into a bitmap for apps that only paste bitmaps."""
+    global _gdiplus
+    try:
+        if _gdiplus is None:
+            g = ctypes.WinDLL("gdiplus")
+            token = ctypes.c_size_t()
+            inp = _GdiplusStartupInput(GdiplusVersion=1)
+            if g.GdiplusStartup(ctypes.byref(token), ctypes.byref(inp), None) != 0:
+                return None
+            g.GdipCreateBitmapFromStream.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+            g.GdipCreateHBITMAPFromBitmap.argtypes = [ctypes.c_void_p, ctypes.POINTER(wt.HBITMAP),
+                                                      wt.DWORD]
+            g.GdipDisposeImage.argtypes = [ctypes.c_void_p]
+            _gdiplus = g
+        shlwapi = ctypes.WinDLL("shlwapi")
+        shlwapi.SHCreateMemStream.restype = ctypes.c_void_p
+        shlwapi.SHCreateMemStream.argtypes = [ctypes.c_char_p, wt.UINT]
+        stream = shlwapi.SHCreateMemStream(png, len(png))
+        if not stream:
+            return None
+        bitmap = ctypes.c_void_p()
+        hbm = wt.HBITMAP()
+        try:
+            if _gdiplus.GdipCreateBitmapFromStream(stream, ctypes.byref(bitmap)) != 0:
+                return None
+            if _gdiplus.GdipCreateHBITMAPFromBitmap(bitmap, ctypes.byref(hbm), 0xFFFFFFFF) != 0:
+                hbm = wt.HBITMAP()
+        finally:
+            if bitmap:
+                _gdiplus.GdipDisposeImage(bitmap)
+            vtbl = ctypes.cast(stream, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+            ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vtbl[2])(stream)  # Release
+        return hbm.value or None
+    except (OSError, AttributeError):
+        log.exception("decoding a clipboard image")
+        return None

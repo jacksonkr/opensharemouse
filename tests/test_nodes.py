@@ -518,3 +518,31 @@ def test_file_sharing_off(file_pair):
     a.backend.user_copies_files([str(src / "photo.bin")])
     time.sleep(1)
     assert b._incoming is None and not events(b, "clipboard_files")
+
+
+# --- formatted text and images ------------------------------------------------------
+def test_formatted_text_travels_with_the_text(pair):
+    a, b = pair
+    a.backend.user_copies("bold", html="<b>bold</b>", rtf="{\\rtf1 \\b bold}")
+    assert wait_for(lambda: events(b, "clipboard_formats"))
+    got = events(b, "clipboard_formats")[-1][1]
+    assert got == {"text": "bold", "html": "<b>bold</b>", "rtf": "{\\rtf1 \\b bold}"}
+    time.sleep(0.6)
+    assert not events(a, "clipboard_formats") and not events(a, "clipboard")   # no echo
+
+
+def test_copied_image_arrives(file_pair):
+    a, b, _ = file_pair
+    png = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4000     # ~1 MB, several chunks
+    a.backend.user_copies("", png=png)
+    assert wait_for(lambda: events(b, "clipboard_formats"))
+    got = events(b, "clipboard_formats")[-1][1]
+    assert got == {"png": png}
+    assert b.transfer is None
+
+
+def test_plain_text_still_plain(pair):
+    a, b = pair
+    a.backend.user_copies("plain")
+    assert wait_for(lambda: b.backend.get_clipboard_text() == "plain")
+    assert events(b, "clipboard") and not events(b, "clipboard_formats")

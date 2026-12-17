@@ -13,6 +13,9 @@ Transfer connection, after the usual handshake (purpose "files"):
     sender   -> the bytes of every file, in manifest order, as raw frames
     sender   -> {"t": "end"}
 Paths use "/" and are relative to the offer's top level.
+
+Clipboard images use the same route (an offer of kind "data"): the entries are
+then clipboard formats held in memory ("png", "text", "html", "rtf").
 """
 
 from __future__ import annotations
@@ -39,7 +42,10 @@ _BAD_WIN = re.compile(r'[<>:"|?*\x00-\x1f]')
 _RESERVED_WIN = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
                  *(f"LPT{i}" for i in range(1, 10))}
 
-Entry = Tuple[str, int, Optional[str]]   # (relative path, size or -1 for a folder, source)
+# (relative path, size or -1 for a folder, source path - or the bytes themselves)
+Entry = Tuple[str, int, object]
+DATA_FORMATS = ("png", "text", "html", "rtf")
+MAX_DATA = 256 * 1024 * 1024
 
 
 class TransferError(Exception):
@@ -139,6 +145,10 @@ def serve(conn, offers: dict) -> None:
     for rel, size, src in entries:
         if size < 0:
             continue
+        if isinstance(src, (bytes, bytearray)):
+            for i in range(0, size, CHUNK):
+                conn.send_raw(bytes(src[i:i + CHUNK]))
+            continue
         left = size
         with open(src, "rb") as f:
             while left > 0:
@@ -202,6 +212,36 @@ def receive(conn, offer_id: str, dest_root: Path,
         raise TransferError("transfer did not finish")
     progress(total, total)
     return tops
+
+
+def receive_data(conn, offer_id: str, progress: Callable[[int, int], None],
+                 cancelled: Callable[[], bool]) -> dict:
+    """Fetch a "data" offer (clipboard formats) into memory."""
+    conn.send({"t": "get", "offer": offer_id})
+    head = conn.recv()
+    if head.get("t") == "gone":
+        raise TransferError("it is no longer on the other computer's clipboard")
+    if head.get("t") != "manifest" or not isinstance(head.get("entries"), list):
+        raise TransferError("bad reply")
+    entries = [(str(e[0]), int(e[1])) for e in head["entries"]]
+    total = sum(s for _, s in entries)
+    if any(n not in DATA_FORMATS or s < 0 for n, s in entries) or total > MAX_DATA:
+        raise TransferError("bad clipboard data")
+    out, done = {}, 0
+    for name, size in entries:
+        buf = bytearray()
+        while len(buf) < size:
+            if cancelled():
+                raise Cancelled("cancelled")
+            buf += conn.recv_raw()
+            if len(buf) > size:
+                raise TransferError("more data than announced")
+        done += size
+        progress(done, total)
+        out[name] = bytes(buf)
+    if conn.recv().get("t") != "end":
+        raise TransferError("transfer did not finish")
+    return out
 
 
 def safe_name(offer_id: str) -> str:

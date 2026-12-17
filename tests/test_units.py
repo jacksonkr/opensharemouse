@@ -230,3 +230,57 @@ def test_manifest_limits_and_duplicates(tmp_path):
     assert [e[0] for e in entries] == ["f.txt", "f (2).txt"] and total == 9
     with pytest.raises(TransferError):
         build_manifest([str(tmp_path / "x")], 3)
+
+
+# --- clipboard images ------------------------------------------------------------
+def _png_pixels(png):
+    import struct
+    import zlib
+    w, h = struct.unpack(">II", png[16:24])
+    ctype = png[25]
+    idat, i = b"", 8
+    while i < len(png):
+        n = struct.unpack(">I", png[i:i + 4])[0]
+        if png[i + 4:i + 8] == b"IDAT":
+            idat += png[i + 8:i + 8 + n]
+        i += 12 + n
+    raw = zlib.decompress(idat)
+    bpp = 4 if ctype == 6 else 3
+    rows = [raw[y * (w * bpp + 1) + 1:(y + 1) * (w * bpp + 1)] for y in range(h)]
+    return w, h, bpp, rows
+
+
+def _dib(w, h, bpp, pixel_rows_bottom_up, comp=0):
+    import struct
+    stride = ((w * bpp + 31) // 32) * 4
+    data = b"".join(r + bytes(stride - len(r)) for r in pixel_rows_bottom_up)
+    hdr = struct.pack("<IiiHHIIiiII", 40, w, h, 1, bpp, comp, len(data), 0, 0, 0, 0)
+    masks = struct.pack("<III", 0xFF0000, 0xFF00, 0xFF) if comp == 3 else b""
+    return hdr + masks + data
+
+
+def test_dib24_to_png_flips_and_swaps():
+    from opensharemouse.imaging import dib_to_png
+    # 3x2, bottom-up BGR: bottom row blue, top row red
+    bottom = bytes([255, 0, 0]) * 3
+    top = bytes([0, 0, 255]) * 3
+    w, h, bpp, rows = _png_pixels(dib_to_png(_dib(3, 2, 24, [bottom, top])))
+    assert (w, h, bpp) == (3, 2, 3)
+    assert rows[0] == bytes([255, 0, 0]) * 3      # red on top
+    assert rows[1] == bytes([0, 0, 255]) * 3
+
+
+def test_dib32_zero_alpha_becomes_opaque():
+    from opensharemouse.imaging import dib_to_png
+    px = bytes([10, 20, 30, 0]) * 2
+    _, _, bpp, rows = _png_pixels(dib_to_png(_dib(2, 1, 32, [px], comp=3)))
+    assert bpp == 4 and rows[0] == bytes([30, 20, 10, 255]) * 2
+    real = bytes([10, 20, 30, 128]) * 2
+    _, _, _, rows = _png_pixels(dib_to_png(_dib(2, 1, 32, [real])))
+    assert rows[0] == bytes([30, 20, 10, 128]) * 2
+
+
+def test_dib_unsupported_is_none():
+    from opensharemouse.imaging import dib_to_png
+    assert dib_to_png(_dib(2, 1, 8, [bytes(2)])) is None
+    assert dib_to_png(b"short") is None

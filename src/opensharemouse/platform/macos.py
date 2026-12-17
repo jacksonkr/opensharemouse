@@ -17,7 +17,9 @@ from typing import Optional
 
 import objc
 import Quartz
-from AppKit import NSEvent, NSNumber, NSPasteboard, NSPasteboardTypeString, NSString, NSURL
+from AppKit import (NSURL, NSBitmapImageRep, NSEvent, NSNumber, NSPasteboard,
+                    NSPasteboardTypeString, NSString)
+from Foundation import NSData
 
 from ..geometry import Rect
 from ..keymap import MAC_TO_NAME, NAME_TO_MAC
@@ -435,6 +437,49 @@ class MacBackend(Backend):
         with objc.autorelease_pool():
             self._pb.clearContents()
             self._pb.setString_forType_(text, NSPasteboardTypeString)
+
+    def get_clipboard_formats(self) -> dict:
+        out: dict = {}
+        with objc.autorelease_pool():
+            pb = self._pb
+            types = set(str(t) for t in (pb.types() or []))
+            if "public.html" in types:
+                html = pb.stringForType_("public.html")
+                if html:
+                    out["html"] = str(html)
+            if "public.rtf" in types:
+                rtf = pb.dataForType_("public.rtf")
+                if rtf:
+                    out["rtf"] = bytes(rtf).decode("latin-1")
+            png = pb.dataForType_("public.png") if "public.png" in types else None
+            if png:
+                out["png"] = bytes(png)
+            elif "public.tiff" in types and "public.utf8-plain-text" not in types:
+                # only an image (screenshots, Preview): convert it to PNG
+                rep = NSBitmapImageRep.imageRepWithData_(pb.dataForType_("public.tiff"))
+                data = rep.representationUsingType_properties_(4, {}) if rep else None  # PNG
+                if data:
+                    out["png"] = bytes(data)
+        return out
+
+    def set_clipboard_formats(self, formats: dict) -> None:
+        with objc.autorelease_pool():
+            pb = self._pb
+            pb.clearContents()
+            if formats.get("text"):
+                pb.setString_forType_(formats["text"], NSPasteboardTypeString)
+            if formats.get("html"):
+                pb.setString_forType_(formats["html"], "public.html")
+            if formats.get("rtf"):
+                data = formats["rtf"].encode("latin-1", "replace")
+                pb.setData_forType_(NSData.dataWithBytes_length_(data, len(data)), "public.rtf")
+            png = formats.get("png")
+            if png:
+                data = NSData.dataWithBytes_length_(png, len(png))
+                pb.setData_forType_(data, "public.png")
+                rep = NSBitmapImageRep.imageRepWithData_(data)
+                if rep is not None:   # many Mac apps only paste TIFF
+                    pb.setData_forType_(rep.TIFFRepresentation(), "public.tiff")
 
     def get_clipboard_files(self) -> Optional[list]:
         with objc.autorelease_pool():

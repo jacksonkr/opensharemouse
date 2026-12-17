@@ -25,6 +25,7 @@ Messages (dicts with "t"):
 from __future__ import annotations
 
 import copy
+import hashlib
 import logging
 import queue
 import random
@@ -70,6 +71,31 @@ SHORTCUT_STYLES = ("system", "windows", "macos")
 # shared pointer options, stored in the synced layout document (all off by default)
 EDGE_OPTIONS = ("jump_gaps", "wrap_x", "wrap_y")
 TRAIL = 4                # recent moves used for the direction of travel
+
+
+def _clip_key(fmts: dict) -> str:
+    h = hashlib.sha1()
+    for k in sorted(fmts):
+        v = fmts[k]
+        h.update(k.encode() + b"\0" + (v if isinstance(v, bytes) else v.encode("utf-8")) + b"\0")
+    return h.hexdigest()
+
+
+def _clip_desc(fmts: dict) -> str:
+    parts = []
+    if fmts.get("png"):
+        parts.append(f"image, {fx.human(len(fmts['png']))}")
+    if fmts.get("text"):
+        parts.append(f"{len(fmts['text'])} chars")
+    if fmts.get("html") or fmts.get("rtf"):
+        parts.append("formatted")
+    return ", ".join(parts) or "empty"
+
+
+def _offer_desc(offer: dict) -> str:
+    if offer.get("kind") == "data":
+        return f"an image ({fx.human(offer['size'])})"
+    return fx.describe(offer["names"], offer["count"], offer["size"])
 
 
 class PortInUse(RuntimeError):
@@ -136,7 +162,8 @@ class Node:
 
         # outgoing work: ("send", peer_id, msg) | ("call", fn)
         self._out: "queue.SimpleQueue[tuple]" = queue.SimpleQueue()
-        # clipboard contents to apply here: ("text", str) | ("files", [paths], offer id)
+        # clipboard contents to apply here:
+        #   ("formats", {"text", "html", "rtf", "png"}, offer id or None) | ("files", [paths], offer id)
         self._clip_in: "queue.SimpleQueue[tuple]" = queue.SimpleQueue()
 
         # file copy: offers we made (id -> manifest) and the latest one made to us
@@ -586,7 +613,7 @@ class Node:
         except Exception:
             log.exception("clipboard unavailable; clipboard sharing disabled")
             return
-        last_text: Optional[str] = None
+        last_key: Optional[str] = None
         last_files: Optional[tuple] = None
         while not self._stop.wait(CLIPBOARD_POLL):
             try:
@@ -595,15 +622,19 @@ class Node:
                         item = self._clip_in.get_nowait()
                     except queue.Empty:
                         break
-                    if item[0] == "text":
-                        b.set_clipboard_text(item[1])
-                        last_text, last_files = item[1], None
-                        log.info("Clipboard received (%d chars)", len(item[1]))
+                    if item[2] and (self._incoming is None or self._incoming["id"] != item[2]):
+                        continue   # something newer was copied meanwhile
+                    if item[0] == "formats":
+                        fmts = item[1]
+                        if set(fmts) - {"text"}:
+                            b.set_clipboard_formats(fmts)
+                        else:
+                            b.set_clipboard_text(fmts.get("text") or "")
+                        last_key, last_files = _clip_key(fmts), None
+                        log.info("Clipboard received (%s)", _clip_desc(fmts))
                     else:
-                        if self._incoming is None or self._incoming["id"] != item[2]:
-                            continue   # something newer was copied meanwhile
                         b.set_clipboard_files(item[1])
-                        last_text, last_files = None, tuple(item[1])
+                        last_key, last_files = None, tuple(item[1])
                         log.info("Files ready to paste: %s",
                                  ", ".join(Path(p).name for p in item[1]))
                     last_seq = b.clipboard_seq()
@@ -614,24 +645,22 @@ class Node:
                 paths = b.get_clipboard_files() if self.cfg.share_files else None
                 if paths:
                     if tuple(paths) != last_files:
-                        last_files, last_text = tuple(paths), None
+                        last_files, last_key = tuple(paths), None
                         self._offer_files(paths)
                     continue
                 last_files = None
                 if not self.cfg.clipboard:
                     continue
-                text = b.get_clipboard_text()
-                if not text or text == last_text:
+                fmts = {k: v for k, v in b.get_clipboard_formats().items() if v}
+                text = (b.get_clipboard_text() or "").replace("\r\n", "\n")
+                if text:
+                    fmts["text"] = text
+                key = _clip_key(fmts)
+                if not fmts or key == last_key:
                     continue
-                last_text = text
-                text = text.replace("\r\n", "\n")
-                size = len(text.encode("utf-8"))
-                if size > self.cfg.clipboard_max_bytes:
-                    log.info("Clipboard text too large to share (%d bytes)", size)
-                    continue
+                last_key = key
                 if self.conns:
-                    log.info("Clipboard sent (%d chars)", len(text))
-                    self._broadcast({"t": "clip", "text": text})
+                    self._share_clipboard(fmts)
             except Exception:
                 log.exception("clipboard error")
                 time.sleep(1)
@@ -639,6 +668,41 @@ class Node:
     # =====================================================================
     # copying files (see files.py)
     # =====================================================================
+    def _share_clipboard(self, fmts: dict) -> None:
+        """Send what was just copied (text, formatting, an image) to the others."""
+        limit = self.cfg.clipboard_max_bytes
+        if "png" in fmts:
+            # images can be big: offer them, like files, so the mouse never waits
+            entries = []
+            for k in fx.DATA_FORMATS:
+                if k in fmts:
+                    v = fmts[k] if k == "png" else fmts[k].encode("utf-8")
+                    entries.append((k, len(v), v))
+            total = sum(e[1] for e in entries)
+            if total > fx.MAX_DATA:
+                log.info("Copied image too large to share (%s)", fx.human(total))
+                return
+            oid = fx.new_offer_id()
+            with self._lock:
+                self._offers[oid] = entries
+                while len(self._offers) > 3:
+                    self._offers.pop(next(iter(self._offers)))
+            log.info("Offering copied %s", _clip_desc(fmts))
+            self._broadcast({"t": "files", "kind": "data", "id": oid, "names": ["image"],
+                             "count": 1, "size": total, "port": self.listen_port})
+            return
+        msg: dict = {"t": "clip", "text": fmts.get("text", "")}
+        size = len(msg["text"].encode("utf-8"))
+        if size > limit:
+            log.info("Clipboard text too large to share (%d bytes)", size)
+            return
+        for k in ("html", "rtf"):     # formatting, if it fits
+            if k in fmts and size + len(fmts[k].encode("utf-8")) <= limit:
+                msg[k] = fmts[k]
+                size += len(fmts[k].encode("utf-8"))
+        log.info("Clipboard sent (%s)", _clip_desc(msg))
+        self._broadcast(msg)
+
     def _offer_files(self, paths: List[str]) -> None:
         """Files were copied here: tell the other computers they can have them."""
         if not self.conns:
@@ -673,21 +737,21 @@ class Node:
             conn.close()
 
     def _on_files_offer(self, pid: str, msg: dict) -> None:
-        if not self.cfg.share_files:
+        kind = "data" if msg.get("kind") == "data" else "files"
+        if not (self.cfg.clipboard if kind == "data" else self.cfg.share_files):
             return
         conn = self.conns.get(pid)
         if not conn:
             return
         try:
-            offer = {"id": str(msg["id"]), "pid": pid, "from": conn.peer.name,
+            offer = {"id": str(msg["id"]), "kind": kind, "pid": pid, "from": conn.peer.name,
                      "host": conn.address, "port": int(msg["port"]),
                      "names": [str(n) for n in msg.get("names", [])],
                      "count": int(msg.get("count", 0)), "size": int(msg.get("size", 0))}
         except (KeyError, TypeError, ValueError):
             return
         self._incoming = offer
-        log.info("%s copied %s", offer["from"],
-                 fx.describe(offer["names"], offer["count"], offer["size"]))
+        log.info("%s copied %s", offer["from"], _offer_desc(offer))
         self._maybe_fetch(here=False)
 
     def transfer_text(self) -> Optional[str]:
@@ -728,7 +792,7 @@ class Node:
                          name="osm-fetch").start()
 
     def _fetch(self, offer: dict) -> None:
-        what = fx.describe(offer["names"], offer["count"], offer["size"])
+        what = _offer_desc(offer)
         self.transfer = {"state": "receiving", "what": what, "from": offer["from"],
                          "done": 0, "total": offer["size"]}
         t0 = time.monotonic()
@@ -743,8 +807,20 @@ class Node:
                 if self.transfer is not None:
                     self.transfer = dict(self.transfer, done=done, total=total)
 
-            paths = fx.receive(conn, offer["id"], self.files_dir, progress,
-                               lambda: bool(offer.get("cancel")) or self._stop.is_set())
+            def cancelled() -> bool:
+                return bool(offer.get("cancel")) or self._stop.is_set()
+
+            if offer["kind"] == "data":
+                blobs = fx.receive_data(conn, offer["id"], progress, cancelled)
+                offer["done"] = True
+                fmts = {k: (v if k == "png" else v.decode("utf-8", "replace"))
+                        for k, v in blobs.items()}
+                log.info("Received %s from %s in %.1f s", what, offer["from"],
+                         time.monotonic() - t0)
+                self.transfer = None
+                self._clip_in.put(("formats", fmts, offer["id"]))
+                return
+            paths = fx.receive(conn, offer["id"], self.files_dir, progress, cancelled)
             offer["done"] = True
             log.info("Received %s from %s in %.1f s", what, offer["from"],
                      time.monotonic() - t0)
@@ -845,7 +921,8 @@ class Node:
         if t == "clip":
             if self.cfg.clipboard:
                 self._incoming = None          # newer than any offered files
-                self._clip_in.put(("text", str(msg["text"])))
+                fmts = {k: msg[k] for k in ("text", "html", "rtf") if isinstance(msg.get(k), str)}
+                self._clip_in.put(("formats", fmts, None))
             return
         if t == "files":
             self._on_files_offer(pid, msg)
