@@ -291,6 +291,10 @@ class MacBackend(Backend):
         Quartz.CGWarpMouseCursorPosition((x, y))
         Quartz.CGAssociateMouseAndMouseCursorPosition(True)
 
+    def warp_cursor(self, x: float, y: float) -> None:
+        Quartz.CGWarpMouseCursorPosition((x, y))
+        Quartz.CGAssociateMouseAndMouseCursorPosition(True)
+
     def _enable_background_cursor_control(self) -> None:
         """Let a background process hide the cursor (same trick Synergy uses)."""
         if self._bg_cursor_enabled:

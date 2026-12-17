@@ -61,6 +61,9 @@ SETTINGS_RESTART = {  # need a restart to take effect
     "name": str, "password": str, "port": int, "discovery": bool, "ui_port": int,
 }
 SHORTCUT_STYLES = ("system", "windows", "macos")
+# shared pointer options, stored in the synced layout document (all off by default)
+EDGE_OPTIONS = ("jump_gaps", "wrap_x", "wrap_y")
+TRAIL = 4                # recent moves used for the direction of travel
 
 
 class PortInUse(RuntimeError):
@@ -149,6 +152,8 @@ class Node:
         self._rtt: dict = {}           # peer id -> last round trip (ms)
         self._slow_logged = 0.0
         self._enter_t = 0.0            # when the pointer last arrived here
+        self._trail: list = []         # recent local positions (direction of travel)
+        self._ctrail: list = []        # recent injected deltas while controlled
 
         # observers (used by tests / future UI)
         self.on_state_change: Optional[Callable[[Mode], None]] = None
@@ -699,17 +704,24 @@ class Node:
         dy *= self.cfg.mouse_speed
         x0, y0 = self._vpos
         nx, ny = x0 + dx, y0 + dy
+        self._ctrail = (self._ctrail + [(dx, dy)])[-TRAIL:]
         cx, cy = geometry.clamp(self.screens, nx, ny)
         if (nx, ny) != (cx, cy) and not self._injected_buttons:
             # Pushing past one of our edges: is another computer there?
+            direction = (sum(d[0] for d in self._ctrail), sum(d[1] for d in self._ctrail))
             for side, beyond in (("left", nx < cx), ("right", nx > cx),
                                  ("top", ny < cy), ("bottom", ny > cy)):
                 if not beyond or not geometry.at_edge(self.screens, cx, cy, side):
                     continue
-                hit = self.world.find_neighbor(self.id, cx, cy, side, inset=2)
-                if hit:
+                hit = self.world.find_target(self.id, cx, cy, side, direction, inset=2,
+                                             **self.edge_options)
+                if hit and hit[0] != self.id:
                     self._hand_off(hit[0], hit[1], hit[2])
                     return
+                if hit:                       # jumped / wrapped onto our own displays
+                    self._ctrail = []
+                    cx, cy = hit[1], hit[2]
+                    break
         self._vpos = (cx, cy)
         self.backend.inject_move(cx, cy, dx, dy)
 
@@ -734,6 +746,24 @@ class Node:
     def shortcut_style(self) -> str:
         style = self.cfg.layout.get("shortcuts", "system")
         return style if style in SHORTCUT_STYLES else "system"
+
+    @property
+    def edge_options(self) -> dict:
+        saved = self.cfg.layout.get("edges") or {}
+        return {k: bool(saved.get(k, False)) for k in EDGE_OPTIONS}
+
+    def set_edge_options(self, changes: dict) -> None:
+        """Shared setting: stored in the synced layout document."""
+        with self._lock:
+            opts = self.edge_options
+            new_opts = dict(opts, **{k: bool(v) for k, v in changes.items() if k in EDGE_OPTIONS})
+            if new_opts == opts:
+                return
+            new = copy.deepcopy(self.cfg.layout)
+            new["edges"] = new_opts
+            new["version"] = new.get("version", 0) + 1
+            new["by"] = self.id
+            self._adopt_layout(new, broadcast=True)
 
     def set_shortcut_style(self, style: str) -> None:
         """Shared setting: stored in the synced layout document."""
@@ -863,8 +893,11 @@ class Node:
             if abs(x - vx) + abs(y - vy) <= TAKEOVER_PX:
                 return False
             self._take_back()
+        raw = (x, y)
+        self._trail = (self._trail + [raw])[-TRAIL:]
         world = self.world
-        if self._buttons_down or len(world) < 2:
+        opts = self.edge_options
+        if self._buttons_down or (len(world) < 2 and not (opts["wrap_x"] or opts["wrap_y"])):
             return False
         mod = self.cfg.switch_modifier
         if mod and mod not in {generic(k) for k in self._held}:
@@ -878,13 +911,20 @@ class Node:
             sides = [s for s, beyond in (("left", x < cx), ("right", x > cx),
                                          ("top", y < cy), ("bottom", y > cy)) if beyond]
             x, y = cx, cy
+        first = self._trail[0]
+        direction = (raw[0] - first[0], raw[1] - first[1])
         for side in sides:
             if not geometry.at_edge(screens, x, y, side) or self._in_corner(x, y, side):
                 continue
-            hit = world.find_neighbor(self.id, x, y, side, inset=1)
-            if hit:
+            hit = world.find_target(self.id, x, y, side, direction, inset=1, **opts)
+            if not hit:
+                continue
+            if hit[0] == self.id:             # jumped / wrapped onto our own displays
+                self._trail = []
+                self.backend.warp_cursor(hit[1], hit[2])
+            else:
                 self._switch_to(hit[0], x, y, side, hit[1], hit[2])
-                return True
+            return True
         return False
 
     def _in_corner(self, x: float, y: float, side: str) -> bool:
@@ -999,6 +1039,7 @@ class Node:
             settings = {k: getattr(self.cfg, k) for k in list(SETTINGS_LIVE) + list(SETTINGS_RESTART)
                         if k != "password"}
             settings["shortcuts"] = self.shortcut_style
+            settings.update(self.edge_options)
             return {
                 "self": self.id, "mode": status,
                 "other": self.machine_meta.get(other, {}).get("name") if other else None,
@@ -1017,6 +1058,8 @@ class Node:
         restart = False
         if "shortcuts" in changes:
             self.set_shortcut_style(str(changes["shortcuts"]))
+        if any(k in changes for k in EDGE_OPTIONS):
+            self.set_edge_options(changes)
         with self._lock:
             for key, value in changes.items():
                 kind = SETTINGS_LIVE.get(key) or SETTINGS_RESTART.get(key)

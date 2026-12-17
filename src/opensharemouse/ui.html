@@ -126,7 +126,13 @@
       <div class="pane active" id="pane-switching">
         <fieldset><legend>Switching options</legend>
           <div class="row soon"><input type="checkbox" disabled> Equalize display dimensions</div>
-          <div class="row soon"><input type="checkbox" disabled> Wrap mouse pointer around displays</div>
+          <div class="row"><input type="checkbox" id="s_jump" data-key="jump_gaps">
+            <label for="s_jump">Jump gaps between displays – at an edge with nothing next to it, the
+              pointer continues in the direction it was moving to the next display it meets</label></div>
+          <div class="row"><input type="checkbox" id="s_wrapx" data-key="wrap_x">
+            <label for="s_wrapx">Wrap pointer left ↔ right around all displays</label></div>
+          <div class="row"><input type="checkbox" id="s_wrapy" data-key="wrap_y">
+            <label for="s_wrapy">Wrap pointer top ↕ bottom around all displays</label></div>
           <div class="row soon">QuickJump hotkey</div>
         </fieldset>
         <fieldset><legend>Prevent switching between displays</legend>

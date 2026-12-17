@@ -54,6 +54,10 @@ class DummyBackend(Backend):
         self.captured = False
         self.pos = (x, y)
 
+    def warp_cursor(self, x, y) -> None:
+        self.pos = (x, y)
+        self._record("warp", round(x), round(y))
+
     def inject_move(self, x, y, dx, dy) -> None:
         self.pos = (x, y)
         self._record("move", round(x), round(y))

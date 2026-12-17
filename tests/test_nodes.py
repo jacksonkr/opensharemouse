@@ -348,3 +348,56 @@ def test_fast_move_past_edge_crosses(pair):
     assert a.mode == Mode.CONTROLLING
     assert wait_for(lambda: b.mode == Mode.CONTROLLED)
     assert events(b, "move")[0][1] == 1                  # still enters at B's edge
+
+
+def set_edges(a, b, **opts):
+    """Change the shared edge options on `b`; wait until `a` has them too."""
+    b.ui_update_settings(opts)
+    assert wait_for(lambda: all(a.edge_options[k] == v for k, v in opts.items()))
+
+
+def test_jump_gap_follows_direction(pair):
+    a, b = pair
+    # B sits 480 px right of A and 600 px lower: a gap, nothing touching
+    arrange(a, [b], {"aaaa": [0, 0], "bbbb": [2400, 600]})
+    assert a.edge_options == {"jump_gaps": False, "wrap_x": False, "wrap_y": False}
+    a.on_mouse_move(1880, 688, 0, 0)
+    assert a.on_mouse_move(1919, 700, 0, 0) is False      # off: stays at the edge
+    assert a.mode == Mode.LOCAL
+
+    set_edges(a, b, jump_gaps=True)
+    a.on_mouse_move(1800, 664, 0, 0)                       # heading right and down
+    assert a.on_mouse_move(1919, 700, 0, 0) is True
+    assert wait_for(lambda: b.mode == Mode.CONTROLLED)
+    # the ray (119, 36) from (1919, 700) meets B's left edge at global y ~845
+    x, y = events(b, "move")[0][1:]
+    assert x == 1 and 230 <= y <= 260
+
+    # heading level at a height where the ray misses B: stay put
+    a.go_home()
+    assert wait_for(lambda: b.mode == Mode.LOCAL)
+    a.on_mouse_move(1800, 100, 0, 0)
+    assert a.on_mouse_move(1919, 100, 0, 0) is False
+
+
+def test_wrap_x_to_far_side(pair):
+    a, b = pair                                    # B touches A's right edge
+    assert a.on_mouse_move(0, 500, 0, 0) is False  # off: A's left edge leads nowhere
+    set_edges(a, b, wrap_x=True)
+    assert a.on_mouse_move(0, 500, 0, 0) is True   # wraps to B's right edge
+    assert wait_for(lambda: b.mode == Mode.CONTROLLED)
+    assert events(b, "move")[0][1:] == (1919, 500)
+
+
+def test_wrap_y_onto_own_displays(pair):
+    a, b = pair
+    set_edges(a, b, wrap_y=True)
+    assert a.on_mouse_move(700, 0, 0, 0) is True   # top edge -> own bottom edge
+    assert a.mode == Mode.LOCAL
+    assert events(a, "warp")[-1][1:] == (700, 1079)
+    # controlled side: B wraps on its own displays too
+    a.on_mouse_move(1919, 300, 0, 0)
+    assert wait_for(lambda: b.mode == Mode.CONTROLLED)
+    a.on_mouse_move(0, 0, 0, -400)                 # push past B's top edge
+    assert wait_for(lambda: any(e[2] > 1000 for e in events(b, "move")))
+    assert b.mode == Mode.CONTROLLED

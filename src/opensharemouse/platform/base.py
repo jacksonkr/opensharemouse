@@ -53,6 +53,11 @@ class Backend:
         """Release the pointer and put it at (x, y)."""
         raise NotImplementedError
 
+    def warp_cursor(self, x: float, y: float) -> None:
+        """Move the local pointer to (x, y) (jumping a gap / wrapping around).
+        Called on the hook thread while not capturing."""
+        raise NotImplementedError
+
     def set_cursor_hidden(self, hidden: bool) -> None:
         """Cosmetic: hide/show the local pointer. Called off the hook thread."""
 

@@ -369,6 +369,9 @@ class WindowsBackend(Backend):
         self._capturing = False
         user32.SetCursorPos(int(round(x)), int(round(y)))
 
+    def warp_cursor(self, x: float, y: float) -> None:
+        user32.SetCursorPos(int(round(x)), int(round(y)))
+
     def set_cursor_hidden(self, hidden: bool) -> None:
         if hidden == self._hidden:
             return
