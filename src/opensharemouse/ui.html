@@ -249,9 +249,7 @@
       <button id="prefsToDm">Display Manager</button>
       <span class="grow"></span>
       <span class="msg" id="prefsMsg"></span>
-      <button class="restartBtn" id="restartNow" style="display:none">Restart now</button>
-      <button class="primary" id="prefsOk">OK</button>
-      <button id="prefsCancel">Cancel</button>
+      <button class="restartBtn primary" id="restartNow" style="display:none">Restart now</button>
     </div>
   </div>
 </div>
@@ -457,8 +455,8 @@ function openPrefs() {
   $("#s_password").value = "";
   $("#newPeerPort").value = st.port;
   peers = state.peers.slice();
-  $("#prefsMsg").textContent = "";
-  $("#restartNow").style.display = "none";
+  $("#prefsMsg").textContent = "Changes apply immediately.";
+  showRestart(state.restart_pending);
   updateLabels();
   renderClients();
   $("#prefsModal").classList.add("open");
@@ -484,7 +482,9 @@ function renderClients() {
     + `<span class="name">${escapeHtml(m.name)} (${escapeHtml(m.os)}) · ${m.online ? "connected" : "offline"}</span>`
     + (m.online ? "" : `<button data-forget="${m.id}" title="Remove from layout">Forget</button>`) + `</div>`));
   list.innerHTML = rows.join("") || '<div class="client"><span class="name">No other computers yet</span></div>';
-  $$("[data-del]", list).forEach(b => b.onclick = () => { peers.splice(+b.dataset.del, 1); renderClients(); });
+  $$("[data-del]", list).forEach(b => b.onclick = () => {
+    peers.splice(+b.dataset.del, 1); renderClients(); save({}, true);
+  });
   $$("[data-forget]", list).forEach(b => b.onclick = async () => {
     await api("/api/forget", { id: b.dataset.forget }); refresh(true);
   });
@@ -497,32 +497,70 @@ $("#addPeer").onclick = () => {
   peers.push(port && port !== +state.settings.port ? `${ip}:${port}` : ip);
   $("#newPeerIp").value = "";
   renderClients();
+  save({}, true);
 };
 $("#showIp").onclick = () => {
   $("#localIps").textContent = "This computer: " + (state.local_ips.join(", ") || "unknown")
     + "  ·  port " + state.port;
 };
 
-$("#prefsOk").onclick = async () => {
-  const settings = {};
-  $$("[data-key]").forEach(el => {
-    const k = el.dataset.key;
-    settings[k] = el.type === "checkbox" ? el.checked : el.type === "text" ? el.value
-      : Number(el.value);
-  });
-  settings.switch_modifier = $("#s_mod_on").checked ? $("#s_mod").value : "";
-  settings.panic_key = $("#s_panic").value;
-  settings.shortcuts = ($("input[name=shortcuts]:checked") || {}).value || "system";
-  if ($("#s_password").value) settings.password = $("#s_password").value;
-  const r = await api("/api/settings", { settings, peers });
-  await refresh(true);
-  if (r.restart) {
-    $("#prefsMsg").textContent = "Saved. Restart to apply these changes.";
-    $("#restartNow").style.display = "";
-  } else {
-    closePrefs();
+// ---- every change is saved right away (no OK / Cancel)
+function showRestart(on) {
+  $("#restartNow").style.display = on ? "" : "none";
+  if (on) $("#prefsMsg").textContent = "Saved. Some changes need a restart.";
+}
+let msgTimer = null;
+async function save(settings, withPeers = false) {
+  const body = { settings };
+  if (withPeers) body.peers = peers;
+  try {
+    const r = await api("/api/settings", body);
+    await refresh();
+    if (state && state.restart_pending) {
+      showRestart(true);
+    } else {
+      $("#prefsMsg").textContent = "Saved ✓";
+      clearTimeout(msgTimer);
+      msgTimer = setTimeout(() => { if (!state.restart_pending) $("#prefsMsg").textContent = ""; }, 1500);
+    }
+    return r;
+  } catch (e) {
+    $("#prefsMsg").textContent = "Could not save: " + e.message;
   }
-};
+}
+function valueOf(el) {
+  if (el.type === "checkbox") return el.checked;
+  if (el.type === "number" || el.type === "range") {
+    const n = Number(el.value);
+    return el.value === "" || isNaN(n) ? undefined : n;
+  }
+  return el.value;
+}
+const typing = {};
+$$("[data-key]").forEach(el => {
+  const k = el.dataset.key;
+  const send = () => { const v = valueOf(el); if (v !== undefined) save({ [k]: v }); };
+  if (el.type === "text" || el.type === "number") {
+    // save after a short pause in typing, and when leaving the box
+    el.addEventListener("input", () => { clearTimeout(typing[k]); typing[k] = setTimeout(send, 700); });
+    el.addEventListener("change", () => { clearTimeout(typing[k]); send(); });
+  } else {
+    el.addEventListener("change", send);
+  }
+});
+const sendModifier = () => save({ switch_modifier: $("#s_mod_on").checked ? $("#s_mod").value : "" });
+$("#s_mod_on").addEventListener("change", sendModifier);
+$("#s_mod").addEventListener("change", sendModifier);
+$("#s_panic").addEventListener("change", () => save({ panic_key: $("#s_panic").value }));
+$$("input[name=shortcuts]").forEach(el => el.addEventListener("change", () => save({ shortcuts: el.value })));
+// the password is only saved when you press Enter or leave the box, never half-typed
+$("#s_password").addEventListener("change", async () => {
+  const pw = $("#s_password").value;
+  if (!pw) return;
+  await save({ password: pw });
+  $("#s_password").value = "";
+  $("#s_password").placeholder = "(saved – unchanged)";
+});
 $$(".restartBtn").forEach(b => b.onclick = async () => {
   $("#prefsMsg").textContent = "Restarting…";
   try { await api("/api/restart", {}); } catch (e) { /* it's going down */ }
@@ -532,7 +570,6 @@ $$(".restartBtn").forEach(b => b.onclick = async () => {
     catch (e) { /* still restarting */ }
   }, 1000);
 });
-$("#prefsCancel").onclick = closePrefs;
 $("#closePrefs").onclick = closePrefs;
 $("#prefsToDm").onclick = closePrefs;
 $("#openPrefs").onclick = openPrefs;

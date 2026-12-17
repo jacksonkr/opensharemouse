@@ -158,6 +158,7 @@ class Node:
         self._trail: list = []         # recent local positions (direction of travel)
         self._ctrail: list = []        # recent injected deltas while controlled
         self._gestures = Gestures(self._gesture_enabled)
+        self.restart_pending = False   # a saved setting only takes effect after a restart
         self._last_xy: Optional[tuple] = None
 
         # observers (used by tests / future UI)
@@ -1110,6 +1111,7 @@ class Node:
                 "layout": {"name": self.cfg.layout.get("name", ""),
                            "version": self.cfg.layout.get("version", 0)},
                 "settings": settings, "has_password": bool(self.cfg.password),
+                "restart_pending": self.restart_pending,
                 "peers": list(self.cfg.peers),
                 "discovered": [{"id": pid, "name": n, "ip": ip}
                                for pid, (ip, _p, n, _s) in self._discovered.items()],
@@ -1137,6 +1139,8 @@ class Node:
                 if getattr(self.cfg, key) != value:
                     setattr(self.cfg, key, value)
                     restart |= key in SETTINGS_RESTART
+                    if key in SETTINGS_RESTART:
+                        self.restart_pending = True
                     if key == "name":
                         self.machine_meta[self.id]["name"] = value
             self._persist()
