@@ -81,6 +81,23 @@ def _check_accessibility(prompt: bool) -> bool:
         return True
 
 
+def _disable_app_nap():
+    """Keep macOS from throttling us (App Nap / timer coalescing) while another
+    app is in front: it delays network input and makes switching screens lag.
+    Idle system sleep stays allowed. The returned token must be kept alive."""
+    user_initiated = 0x00FFFFFF | (1 << 20)          # NSActivityUserInitiated
+    idle_sleep_disabled = 1 << 20                     # NSActivityIdleSystemSleepDisabled
+    latency_critical = 0xFF << 32                     # NSActivityLatencyCritical
+    options = (user_initiated & ~idle_sleep_disabled) | latency_critical
+    try:
+        from Foundation import NSProcessInfo
+        return NSProcessInfo.processInfo().beginActivityWithOptions_reason_(
+            options, "Sharing mouse and keyboard")
+    except Exception:
+        log.debug("could not disable App Nap", exc_info=True)
+        return None
+
+
 def _permissions_ok(prompt: bool) -> bool:
     """Accessibility (to inject input) and Input Monitoring (to watch it)."""
     ax = _check_accessibility(prompt)
@@ -121,6 +138,7 @@ class MacBackend(Backend):
     # -- lifecycle ---------------------------------------------------------
     def start(self, handler: InputHandler) -> None:
         self.handler = handler
+        self._activity = _disable_app_nap()
         if not _permissions_ok(prompt=True):
             from ..shell import notify_user
             notify_user(

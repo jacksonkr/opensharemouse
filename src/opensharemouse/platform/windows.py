@@ -168,6 +168,25 @@ def _make_dpi_aware() -> None:
 _make_dpi_aware()
 
 
+class _PowerThrottling(ctypes.Structure):
+    _fields_ = [("Version", wt.ULONG), ("ControlMask", wt.ULONG), ("StateMask", wt.ULONG)]
+
+
+def _disable_power_throttling() -> None:
+    """Opt out of Windows 11 'efficiency mode' (EcoQoS). Without a visible window
+    Windows may run us on slow cores at low clock speed, which delays input."""
+    try:
+        kernel32.GetCurrentProcess.restype = wt.HANDLE
+        kernel32.SetProcessInformation.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD]
+        kernel32.SetPriorityClass.argtypes = [wt.HANDLE, wt.DWORD]
+        state = _PowerThrottling(1, 0x1 | 0x4, 0)  # EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION: off
+        kernel32.SetProcessInformation(kernel32.GetCurrentProcess(), 4,  # ProcessPowerThrottling
+                                       ctypes.byref(state), ctypes.sizeof(state))
+        kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), 0x8000)  # ABOVE_NORMAL
+    except (AttributeError, OSError):
+        pass
+
+
 class WindowsBackend(Backend):
     os_name = "windows"
 
@@ -192,6 +211,7 @@ class WindowsBackend(Backend):
     # -- lifecycle ---------------------------------------------------------
     def start(self, handler: InputHandler) -> None:
         self.handler = handler
+        _disable_power_throttling()
         self._restore_cursors()  # in case a previous run crashed while hidden
         self._thread = threading.Thread(target=self._hook_thread, name="osm-hooks", daemon=True)
         self._thread.start()
