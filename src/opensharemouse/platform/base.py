@@ -92,3 +92,10 @@ class Backend:
 
     def set_clipboard_text(self, text: str) -> None:
         raise NotImplementedError
+
+    def get_clipboard_files(self) -> Optional[list]:
+        """Paths of files/folders copied in Explorer or Finder, or None."""
+        return None
+
+    def set_clipboard_files(self, paths: Sequence[str]) -> None:
+        """Put files on the clipboard so that Paste in Explorer/Finder copies them."""

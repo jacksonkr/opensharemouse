@@ -20,8 +20,9 @@ def wait_for(cond, timeout=5.0):
 
 
 def make_node(name, password="pw", screens=None, **kw):
+    files_dir = kw.pop("files_dir", None)
     cfg = Config(id=kw.pop("id"), name=name, password=password, port=0, discovery=False, **kw)
-    return Node(cfg, DummyBackend(screens))
+    return Node(cfg, DummyBackend(screens), files_dir=files_dir)
 
 
 def connect(a, b):
@@ -437,3 +438,83 @@ def test_highlight_switched_off(pair):
         a.on_key("ctrl_l", False)
     time.sleep(0.3)
     assert not events(a, "locator") and not events(b, "locator")
+
+
+# --- copying files ------------------------------------------------------------
+@pytest.fixture
+def file_pair(tmp_path):
+    b = make_node("B", id="bbbb", files_dir=tmp_path / "recv_b")
+    b.start()
+    a = make_node("A", id="aaaa", peers=[f"127.0.0.1:{b.listen_port}"],
+                  files_dir=tmp_path / "recv_a")
+    a.start()
+    connect(a, b)
+    arrange(a, [b], {"aaaa": [0, 0], "bbbb": [1920, 0]})
+    yield a, b, tmp_path
+    a.stop()
+    b.stop()
+
+
+def _make_files(root):
+    src = root / "src"
+    (src / "Folder" / "sub").mkdir(parents=True)
+    (src / "Folder" / "sub" / "deep.txt").write_bytes(b"deep")
+    (src / "Folder" / "empty").mkdir()
+    big = bytes(range(256)) * 5000     # bigger than one chunk
+    (src / "photo.bin").write_bytes(big)
+    return src, big
+
+
+def test_copied_files_arrive_ready_to_paste(file_pair):
+    a, b, tmp = file_pair
+    src, big = _make_files(tmp)
+    a.backend.user_copies_files([str(src / "photo.bin"), str(src / "Folder")])
+    assert wait_for(lambda: events(b, "clipboard_files"))
+    paths = events(b, "clipboard_files")[-1][1]
+    from pathlib import Path
+    names = sorted(Path(p).name for p in paths)
+    assert names == ["Folder", "photo.bin"]
+    got = {Path(p).name: Path(p) for p in paths}
+    assert got["photo.bin"].read_bytes() == big
+    assert (got["Folder"] / "sub" / "deep.txt").read_bytes() == b"deep"
+    assert (got["Folder"] / "empty").is_dir()
+    assert str(tmp / "recv_b") in paths[0]
+    assert b.transfer["state"] == "done"
+    # pasting them here must not bounce them back to A
+    time.sleep(1)
+    assert not events(a, "clipboard_files")
+
+
+def test_big_files_wait_for_the_pointer(file_pair):
+    a, b, tmp = file_pair
+    b.cfg.files_prefetch_mb = 0
+    src, _ = _make_files(tmp)
+    a.backend.user_copies_files([str(src / "photo.bin")])
+    assert wait_for(lambda: b._incoming is not None)
+    time.sleep(0.5)
+    assert not events(b, "clipboard_files")      # not fetched yet
+    a.on_mouse_move(1919, 540, 0, 0)               # pointer goes to B
+    assert wait_for(lambda: events(b, "clipboard_files"))
+
+
+def test_copying_text_replaces_offered_files(file_pair):
+    a, b, tmp = file_pair
+    b.cfg.files_prefetch_mb = 0
+    src, _ = _make_files(tmp)
+    a.backend.user_copies_files([str(src / "photo.bin")])
+    assert wait_for(lambda: b._incoming is not None)
+    a.backend.user_copies("just text")
+    assert wait_for(lambda: b.backend.get_clipboard_text() == "just text")
+    assert b._incoming is None
+    a.on_mouse_move(1919, 540, 0, 0)
+    time.sleep(0.5)
+    assert not events(b, "clipboard_files")
+
+
+def test_file_sharing_off(file_pair):
+    a, b, tmp = file_pair
+    b.cfg.share_files = False
+    src, _ = _make_files(tmp)
+    a.backend.user_copies_files([str(src / "photo.bin")])
+    time.sleep(1)
+    assert b._incoming is None and not events(b, "clipboard_files")

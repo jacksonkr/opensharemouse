@@ -58,6 +58,8 @@ SM_CXSCREEN, SM_CYSCREEN = 0, 1
 SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 76, 77, 78, 79
 
 CF_UNICODETEXT = 13
+CF_HDROP = 15
+DROPEFFECT_COPY = 1
 GMEM_MOVEABLE = 0x0002
 HWND_MESSAGE = wt.HWND(-3)
 SPI_SETCURSORS = 0x0057
@@ -149,6 +151,9 @@ _sig(kernel32.GlobalAlloc, [wt.UINT, ctypes.c_size_t], wt.HGLOBAL)
 _sig(kernel32.GlobalLock, [wt.HGLOBAL], ctypes.c_void_p)
 _sig(kernel32.GlobalUnlock, [wt.HGLOBAL])
 _sig(kernel32.GlobalFree, [wt.HGLOBAL], wt.HGLOBAL)
+shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+_sig(shell32.DragQueryFileW, [wt.HANDLE, wt.UINT, wt.LPWSTR, wt.UINT], wt.UINT)
+_sig(user32.RegisterClipboardFormatW, [wt.LPCWSTR], wt.UINT)
 
 
 def _make_dpi_aware() -> None:
@@ -514,5 +519,53 @@ class WindowsBackend(Backend):
             kernel32.GlobalUnlock(h)
             if not user32.SetClipboardData(CF_UNICODETEXT, h):
                 kernel32.GlobalFree(h)
+        finally:
+            user32.CloseClipboard()
+
+    def get_clipboard_files(self) -> Optional[list]:
+        if not user32.IsClipboardFormatAvailable(CF_HDROP):
+            return None
+        if not self._open_clipboard():
+            return None
+        try:
+            h = user32.GetClipboardData(CF_HDROP)
+            if not h:
+                return None
+            out = []
+            for i in range(shell32.DragQueryFileW(h, 0xFFFFFFFF, None, 0)):
+                n = shell32.DragQueryFileW(h, i, None, 0)
+                buf = ctypes.create_unicode_buffer(n + 1)
+                shell32.DragQueryFileW(h, i, buf, n + 1)
+                out.append(buf.value)
+            return out or None
+        finally:
+            user32.CloseClipboard()
+
+    @staticmethod
+    def _global(data: bytes):
+        h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+        if not h:
+            return None
+        p = kernel32.GlobalLock(h)
+        ctypes.memmove(p, data, len(data))
+        kernel32.GlobalUnlock(h)
+        return h
+
+    def set_clipboard_files(self, paths) -> None:
+        # DROPFILES header (pFiles, pt.x, pt.y, fNC, fWide) + double-NUL-ended UTF-16 list
+        names = "".join(p + "\0" for p in paths) + "\0"
+        drop = ctypes.c_uint32(20).value.to_bytes(4, "little") + bytes(12) + \
+            (1).to_bytes(4, "little") + names.encode("utf-16-le")
+        effect = DROPEFFECT_COPY.to_bytes(4, "little")
+        if not self._open_clipboard():
+            log.warning("Could not open the clipboard (another app is holding it)")
+            return
+        try:
+            user32.EmptyClipboard()
+            for fmt, data in ((CF_HDROP, drop),
+                              (user32.RegisterClipboardFormatW("Preferred DropEffect"), effect)):
+                h = self._global(data)
+                if h and not user32.SetClipboardData(fmt, h):
+                    kernel32.GlobalFree(h)
         finally:
             user32.CloseClipboard()

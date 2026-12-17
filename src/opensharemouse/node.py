@@ -19,6 +19,7 @@ Messages (dicts with "t"):
   controller -> target : enter{x,y} exit m{x,y} b{b,d} w{x,y} k{k,d}
   target -> controller : leave{to,x,y}  release
   either way           : screens{rects} layout{layout} clip{text} ping
+                         files{id,names,count,size,port}  (an offer; see files.py)
 """
 
 from __future__ import annotations
@@ -31,8 +32,10 @@ import socket
 import threading
 import time
 from enum import Enum
+from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+from . import files as fx
 from . import geometry
 from . import layout as lay
 from .config import Config
@@ -58,7 +61,7 @@ SETTINGS_LIVE = {  # settings the UI may change, applied immediately
     "prevent_corners": bool, "corner_size": int, "switch_modifier": str,
     "panic_key": str, "panic_double_press": bool, "auto_restart_on_update": bool,
     "highlight_pointer": bool, "highlight_shake": bool, "highlight_ctrl": bool,
-    "highlight_esc": bool,
+    "highlight_esc": bool, "share_files": bool, "files_max_mb": int, "files_prefetch_mb": int,
 }
 SETTINGS_RESTART = {  # need a restart to take effect
     "name": str, "password": str, "port": int, "discovery": bool, "ui_port": int,
@@ -89,7 +92,8 @@ def _rects(raw) -> List[Rect]:
 
 class Node:
     def __init__(self, cfg: Config, backend: Backend, *, enable_discovery: Optional[bool] = None,
-                 save_config: Optional[Callable[[], None]] = None):
+                 save_config: Optional[Callable[[], None]] = None,
+                 files_dir: Optional[Path] = None):
         self.cfg = cfg
         self.id = cfg.id
         self.backend = backend
@@ -132,7 +136,15 @@ class Node:
 
         # outgoing work: ("send", peer_id, msg) | ("call", fn)
         self._out: "queue.SimpleQueue[tuple]" = queue.SimpleQueue()
-        self._clip_in: "queue.SimpleQueue[str]" = queue.SimpleQueue()
+        # clipboard contents to apply here: ("text", str) | ("files", [paths], offer id)
+        self._clip_in: "queue.SimpleQueue[tuple]" = queue.SimpleQueue()
+
+        # file copy: offers we made (id -> manifest) and the latest one made to us
+        self.files_dir = files_dir or fx.default_dir()
+        self._offers: Dict[str, list] = {}
+        self._incoming: Optional[dict] = None
+        self._fetching: Optional[dict] = None      # the offer being downloaded
+        self.transfer: Optional[dict] = None       # progress, for the UI and tray
 
         # state machine
         self.mode = Mode.LOCAL
@@ -191,6 +203,7 @@ class Node:
         self.listen_port = self._listen_sock.getsockname()[1]
 
         self.backend.start(self)
+        fx.cleanup(self.files_dir, max_age=fx.MAX_AGE)
 
         for target, name in ((self._accept_loop, "accept"), (self._dial_loop, "dial"),
                              (self._sender_loop, "sender"), (self._heartbeat_loop, "heartbeat"),
@@ -329,6 +342,9 @@ class Node:
             log.debug("handshake with %s failed: %s", addr, e)
             sock.close()
             return False
+        if conn.peer.purpose == "files":
+            self._serve_files(conn)
+            return True
         if dial_key:
             self._host_peer[dial_key] = conn.peer.id
         self._register(conn)
@@ -571,21 +587,37 @@ class Node:
             log.exception("clipboard unavailable; clipboard sharing disabled")
             return
         last_text: Optional[str] = None
+        last_files: Optional[tuple] = None
         while not self._stop.wait(CLIPBOARD_POLL):
             try:
                 while True:
                     try:
-                        text = self._clip_in.get_nowait()
+                        item = self._clip_in.get_nowait()
                     except queue.Empty:
                         break
-                    b.set_clipboard_text(text)
-                    last_text = text
+                    if item[0] == "text":
+                        b.set_clipboard_text(item[1])
+                        last_text, last_files = item[1], None
+                        log.info("Clipboard received (%d chars)", len(item[1]))
+                    else:
+                        if self._incoming is None or self._incoming["id"] != item[2]:
+                            continue   # something newer was copied meanwhile
+                        b.set_clipboard_files(item[1])
+                        last_text, last_files = None, tuple(item[1])
+                        log.info("Files ready to paste: %s",
+                                 ", ".join(Path(p).name for p in item[1]))
                     last_seq = b.clipboard_seq()
-                    log.info("Clipboard received (%d chars)", len(text))
                 seq = b.clipboard_seq()
                 if seq == last_seq:
                     continue
                 last_seq = seq
+                paths = b.get_clipboard_files() if self.cfg.share_files else None
+                if paths:
+                    if tuple(paths) != last_files:
+                        last_files, last_text = tuple(paths), None
+                        self._offer_files(paths)
+                    continue
+                last_files = None
                 if not self.cfg.clipboard:
                     continue
                 text = b.get_clipboard_text()
@@ -603,6 +635,122 @@ class Node:
             except Exception:
                 log.exception("clipboard error")
                 time.sleep(1)
+
+    # =====================================================================
+    # copying files (see files.py)
+    # =====================================================================
+    def _offer_files(self, paths: List[str]) -> None:
+        """Files were copied here: tell the other computers they can have them."""
+        if not self.conns:
+            return
+        try:
+            entries, total = fx.build_manifest(paths, self.cfg.files_max_mb * 1024 * 1024)
+        except (fx.TransferError, OSError) as e:
+            log.info("Copied files not shared: %s", e)
+            return
+        if not entries:
+            return
+        oid = fx.new_offer_id()
+        with self._lock:
+            self._offers[oid] = entries
+            while len(self._offers) > 3:
+                self._offers.pop(next(iter(self._offers)))
+        names = [rel for rel, _, _ in entries if "/" not in rel]
+        log.info("Offering copied files: %s", fx.describe(names, len(names), total))
+        self._broadcast({"t": "files", "id": oid, "names": names[:20], "count": len(names),
+                         "size": total, "port": self.listen_port})
+
+    def _serve_files(self, conn: Connection) -> None:
+        """Another computer is fetching files we offered (runs on its own thread)."""
+        try:
+            with self._lock:
+                offers = dict(self._offers)
+            fx.serve(conn, offers)
+        except (OSError, ConnectionError, ProtocolError, AuthError, fx.TransferError,
+                ValueError) as e:
+            log.info("Sending files to %s stopped: %s", conn.peer.name, e)
+        finally:
+            conn.close()
+
+    def _on_files_offer(self, pid: str, msg: dict) -> None:
+        if not self.cfg.share_files:
+            return
+        conn = self.conns.get(pid)
+        if not conn:
+            return
+        try:
+            offer = {"id": str(msg["id"]), "pid": pid, "from": conn.peer.name,
+                     "host": conn.address, "port": int(msg["port"]),
+                     "names": [str(n) for n in msg.get("names", [])],
+                     "count": int(msg.get("count", 0)), "size": int(msg.get("size", 0))}
+        except (KeyError, TypeError, ValueError):
+            return
+        self._incoming = offer
+        log.info("%s copied %s", offer["from"],
+                 fx.describe(offer["names"], offer["count"], offer["size"]))
+        self._maybe_fetch(here=False)
+
+    def _pointer_arrived(self) -> None:
+        """The pointer is now on this computer: get offered files the user may paste."""
+        if self._incoming is not None:
+            self._call_later(lambda: self._maybe_fetch(here=True))
+
+    def _maybe_fetch(self, here: bool) -> None:
+        offer = self._incoming
+        if offer is None or offer.get("done") or self._stop.is_set():
+            return
+        small = offer["size"] <= self.cfg.files_prefetch_mb * 1024 * 1024
+        if not (small or (here and self.mode != Mode.CONTROLLING)):
+            return   # big: wait until the pointer is here, where it may be pasted
+        with self._lock:
+            if self._fetching is not None:
+                if self._fetching["id"] == offer["id"]:
+                    return
+                self._fetching["cancel"] = True
+            offer["cancel"] = False
+            self._fetching = offer
+        threading.Thread(target=self._fetch, args=(offer,), daemon=True,
+                         name="osm-fetch").start()
+
+    def _fetch(self, offer: dict) -> None:
+        what = fx.describe(offer["names"], offer["count"], offer["size"])
+        self.transfer = {"state": "receiving", "what": what, "from": offer["from"],
+                         "done": 0, "total": offer["size"]}
+        t0 = time.monotonic()
+        conn = None
+        try:
+            sock = socket.create_connection((offer["host"], offer["port"]), timeout=5)
+            conn = Connection.establish(sock, initiator=True, my_id=self.id,
+                                        my_name=self.cfg.name, my_os=self.os_name,
+                                        psk=self.psk, address=offer["host"], purpose="files")
+
+            def progress(done: int, total: int) -> None:
+                if self.transfer is not None:
+                    self.transfer = dict(self.transfer, done=done, total=total)
+
+            paths = fx.receive(conn, offer["id"], self.files_dir, progress,
+                               lambda: bool(offer.get("cancel")) or self._stop.is_set())
+            offer["done"] = True
+            log.info("Received %s from %s in %.1f s", what, offer["from"],
+                     time.monotonic() - t0)
+            self.transfer = {"state": "done", "what": what, "from": offer["from"],
+                             "done": offer["size"], "total": offer["size"], "at": time.time()}
+            self._clip_in.put(("files", paths, offer["id"]))
+            fx.cleanup(self.files_dir)
+        except fx.Cancelled:
+            log.info("Stopped receiving %s (something newer was copied)", what)
+            self.transfer = None
+        except (OSError, ConnectionError, ProtocolError, AuthError, fx.TransferError,
+                ValueError, KeyError) as e:
+            log.warning("Could not receive %s from %s: %s", what, offer["from"], e)
+            self.transfer = {"state": "failed", "what": what, "from": offer["from"],
+                             "error": str(e), "at": time.time()}
+        finally:
+            if conn:
+                conn.close()
+            with self._lock:
+                if self._fetching is offer:
+                    self._fetching = None
 
     # =====================================================================
     # incoming messages
@@ -681,7 +829,11 @@ class Node:
             return
         if t == "clip":
             if self.cfg.clipboard:
-                self._clip_in.put(str(msg["text"]))
+                self._incoming = None          # newer than any offered files
+                self._clip_in.put(("text", str(msg["text"])))
+            return
+        if t == "files":
+            self._on_files_offer(pid, msg)
             return
         if t == "screens":
             self._on_peer_screens(pid, _rects(msg.get("rects")))
@@ -709,6 +861,7 @@ class Node:
             self._vpos = (x, y)
             self._set_mode(Mode.CONTROLLED)
         self.backend.inject_move(x, y, 0, 0)
+        self._pointer_arrived()
         log.debug("controlled by %s", conn.peer.name if conn else pid)
 
     def _apply_move(self, dx: float, dy: float) -> None:
@@ -881,6 +1034,7 @@ class Node:
         self.target = None
         self._set_mode(Mode.LOCAL)
         self.backend.end_capture(x, y)
+        self._pointer_arrived()
         if self.cfg.hide_cursor:
             self._call_later(lambda: self.backend.set_cursor_hidden(False)
                              if self.mode != Mode.CONTROLLING else None)
@@ -1011,6 +1165,7 @@ class Node:
             self._set_mode(Mode.LOCAL)
         if pid:
             self._send(pid, {"t": "release"})
+        self._pointer_arrived()
 
     def on_mouse_button(self, button: str, down: bool) -> bool:
         if self.mode == Mode.CONTROLLING:
@@ -1116,6 +1271,7 @@ class Node:
                 "discovered": [{"id": pid, "name": n, "ip": ip}
                                for pid, (ip, _p, n, _s) in self._discovered.items()],
                 "port": self.listen_port,
+                "transfer": self.transfer,
             }
 
     def ui_update_settings(self, changes: dict) -> bool:

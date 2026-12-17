@@ -17,7 +17,7 @@ from typing import Optional
 
 import objc
 import Quartz
-from AppKit import NSEvent, NSNumber, NSPasteboard, NSPasteboardTypeString, NSString
+from AppKit import NSEvent, NSNumber, NSPasteboard, NSPasteboardTypeString, NSString, NSURL
 
 from ..geometry import Rect
 from ..keymap import MAC_TO_NAME, NAME_TO_MAC
@@ -435,3 +435,15 @@ class MacBackend(Backend):
         with objc.autorelease_pool():
             self._pb.clearContents()
             self._pb.setString_forType_(text, NSPasteboardTypeString)
+
+    def get_clipboard_files(self) -> Optional[list]:
+        with objc.autorelease_pool():
+            urls = self._pb.readObjectsForClasses_options_(
+                [NSURL], {"NSPasteboardURLReadingFileURLsOnlyKey": True})
+            paths = [str(u.path()) for u in (urls or []) if u.isFileURL()]
+            return paths or None
+
+    def set_clipboard_files(self, paths) -> None:
+        with objc.autorelease_pool():
+            self._pb.clearContents()
+            self._pb.writeObjects_([NSURL.fileURLWithPath_(p) for p in paths])

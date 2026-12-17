@@ -206,3 +206,27 @@ def test_jitter_and_slow_wiggle_are_not_a_shake():
     for i in range(10):
         c2.t += 0.05
         assert not g2.move(100 if i % 2 == 0 else -100, 0)
+
+
+# --- file copy helpers -----------------------------------------------------------
+def test_safe_relpath_rejects_escapes():
+    import pytest
+    from opensharemouse.files import TransferError, safe_relpath
+    assert safe_relpath("a/b.txt").parts == ("a", "b.txt")
+    for bad in ("../x", "a/../../x", "/abs", "a//b", "a\\..\\b", "", "."):
+        with pytest.raises(TransferError):
+            safe_relpath(bad)
+
+
+def test_manifest_limits_and_duplicates(tmp_path):
+    import pytest
+    from opensharemouse.files import TransferError, build_manifest
+    (tmp_path / "x").mkdir()
+    (tmp_path / "y").mkdir()
+    (tmp_path / "x" / "f.txt").write_bytes(b"12345")
+    (tmp_path / "y" / "f.txt").write_bytes(b"6789")
+    entries, total = build_manifest([str(tmp_path / "x" / "f.txt"),
+                                     str(tmp_path / "y" / "f.txt")], 100)
+    assert [e[0] for e in entries] == ["f.txt", "f (2).txt"] and total == 9
+    with pytest.raises(TransferError):
+        build_manifest([str(tmp_path / "x")], 3)

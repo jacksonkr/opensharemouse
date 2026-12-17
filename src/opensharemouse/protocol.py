@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 from .crypto import AuthError, SessionCipher, session_ciphers
 
-PROTO_VERSION = 2
+PROTO_VERSION = 3
 APP = "opensharemouse"
 MAX_FRAME = 64 * 1024 * 1024
 HANDSHAKE_TIMEOUT = 5.0
@@ -41,6 +41,7 @@ class PeerHello:
     name: str
     os: str
     nonce: bytes
+    purpose: str = "main"      # "main" link, or "files" for a file transfer
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -104,13 +105,14 @@ class Connection:
     # -- handshake ---------------------------------------------------------
     @classmethod
     def establish(cls, sock: socket.socket, *, initiator: bool, my_id: str, my_name: str,
-                  my_os: str, psk: bytes, address: str) -> "Connection":
+                  my_os: str, psk: bytes, address: str,
+                  purpose: str = "main") -> "Connection":
         tune_socket(sock)
         sock.settimeout(HANDSHAKE_TIMEOUT)
         my_nonce = os.urandom(16)
         hello = json.dumps({
             "app": APP, "proto": PROTO_VERSION, "id": my_id, "name": my_name,
-            "os": my_os, "nonce": my_nonce.hex(),
+            "os": my_os, "nonce": my_nonce.hex(), "purpose": purpose,
         }).encode()
 
         if initiator:
@@ -130,7 +132,8 @@ class Connection:
             raise ProtocolError(f"protocol version mismatch (peer {ph.get('proto')}, "
                                 f"us {PROTO_VERSION}); update both machines")
         peer = PeerHello(id=str(ph["id"]), name=str(ph["name"]), os=str(ph["os"]),
-                         nonce=bytes.fromhex(ph["nonce"]))
+                         nonce=bytes.fromhex(ph["nonce"]),
+                         purpose=str(ph.get("purpose", "main")))
         if peer.id == my_id:
             raise ProtocolError("connected to ourselves")
 
@@ -161,12 +164,22 @@ class Connection:
             _write_frame(self.sock, self._tx.encrypt(data))
 
     def recv(self) -> dict:
-        frame = _read_frame(self.sock)
-        msg = json.loads(self._rx.decrypt(frame))
-        self.last_recv = time.monotonic()
+        msg = json.loads(self.recv_raw())
         if not isinstance(msg, dict):
             raise ProtocolError("bad message")
         return msg
+
+    def send_raw(self, data: bytes) -> None:
+        """Send bytes as they are (file contents); the reader must expect them."""
+        with self._send_lock:
+            if self._closed.is_set():
+                raise ConnectionError("connection closed")
+            _write_frame(self.sock, self._tx.encrypt(data))
+
+    def recv_raw(self) -> bytes:
+        data = self._rx.decrypt(_read_frame(self.sock))
+        self.last_recv = time.monotonic()
+        return data
 
     def close(self) -> None:
         if self._closed.is_set():

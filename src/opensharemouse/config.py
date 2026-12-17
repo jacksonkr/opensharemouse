@@ -61,6 +61,10 @@ class Config:
     # exchange
     clipboard: bool = True              # share copied text
     clipboard_max_bytes: int = 8 * 1024 * 1024
+    share_files: bool = True            # copy files in Explorer/Finder, paste on another computer
+    files_max_mb: int = 4096            # don't offer more than this
+    files_prefetch_mb: int = 100        # smaller offers are fetched at once; bigger ones
+                                        # when the pointer arrives on this computer
 
     # keyboard / mouse
     # (keyboard shortcut style is shared between machines: layout["shortcuts"])
