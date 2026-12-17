@@ -146,6 +146,9 @@ class Node:
         self._injected_keys: set = set()
         self._injected_buttons: set = set()
         self._controller_os = ""
+        self._rtt: dict = {}           # peer id -> last round trip (ms)
+        self._slow_logged = 0.0
+        self._enter_t = 0.0            # when the pointer last arrived here
 
         # observers (used by tests / future UI)
         self.on_state_change: Optional[Callable[[Mode], None]] = None
@@ -526,7 +529,7 @@ class Node:
         last_screens = 0.0
         while not self._stop.wait(PING_INTERVAL):
             for pid in list(self.conns):
-                self._send(pid, {"t": "ping"})
+                self._send(pid, {"t": "ping", "ts": time.monotonic()})
             try:
                 self.backend.health_check()
             except Exception:
@@ -593,13 +596,36 @@ class Node:
     # =====================================================================
     # incoming messages
     # =====================================================================
+    def _on_pong(self, pid: str, ts: float) -> None:
+        rtt = (time.monotonic() - ts) * 1000
+        self._rtt[pid] = rtt
+        now = time.monotonic()
+        if rtt > 250 and now - self._slow_logged > 10:
+            self._slow_logged = now
+            c = self.conns.get(pid)
+            log.warning("Slow link to %s: %.0f ms round trip", c.peer.name if c else pid, rtt)
+
     def _handle(self, pid: str, msg: dict) -> None:
         t = msg.get("t")
         if t == "ping":
+            if "ts" in msg:
+                self._send(pid, {"t": "pong", "ts": msg["ts"]})
+            return
+        if t == "pong":
+            self._on_pong(pid, float(msg["ts"]))
             return
         if t == "m":
             if self.mode == Mode.CONTROLLED and self.controller == pid:
+                if self._enter_t:
+                    gap = (time.monotonic() - self._enter_t) * 1000
+                    self._enter_t = 0.0
+                    if gap > 150:
+                        log.warning("First movement arrived %.0f ms after the pointer did", gap)
+                t0 = time.monotonic()
                 self._apply_move(float(msg["x"]), float(msg["y"]))
+                took = (time.monotonic() - t0) * 1000
+                if took > 50:
+                    log.warning("Moving the pointer took %.0f ms", took)
             return
         if t == "k":
             if self.mode == Mode.CONTROLLED and self.controller == pid:
@@ -614,7 +640,14 @@ class Node:
                 self._apply_wheel(float(msg["x"]), float(msg["y"]))
             return
         if t == "enter":
+            t0 = time.monotonic()
             self._on_enter(pid, float(msg["x"]), float(msg["y"]))
+            self._enter_t = time.monotonic()
+            c = self.conns.get(pid)
+            sent = msg.get("ts")
+            lag = f", sent {max(0.0, time.time() - float(sent)) * 1000:.0f} ms ago" if sent else ""
+            log.info("Pointer arrived from %s (placed in %.0f ms%s)",
+                     c.peer.name if c else pid, (self._enter_t - t0) * 1000, lag)
             return
         if t == "exit":
             with self._lock:
@@ -770,12 +803,13 @@ class Node:
             self.target = pid
             self._set_mode(Mode.CONTROLLING)
             self.backend.begin_capture()
-        self._send(pid, {"t": "enter", "x": tx, "y": ty})
+        self._send(pid, {"t": "enter", "x": tx, "y": ty, "ts": time.time()})
         if self.cfg.hide_cursor:
             self._call_later(lambda: self.backend.set_cursor_hidden(True)
                              if self.mode == Mode.CONTROLLING else None)
         c = self.conns.get(pid)
-        log.debug("controlling %s", c.peer.name if c else pid)
+        log.info("Pointer -> %s (link delay %s)", c.peer.name if c else pid,
+                 f"{self._rtt[pid]:.0f} ms" if pid in self._rtt else "unknown")
 
     def _on_leave(self, pid: str, to: str, x: float, y: float) -> None:
         with self._lock:
