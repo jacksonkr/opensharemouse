@@ -52,8 +52,13 @@ class DummyBackend(Backend):
         self.drag_paths = None
         self._record("cancel_drag", origin and (round(origin[0]), round(origin[1])))
 
-    def start_drag(self, paths, x, y) -> None:
+    def start_drag(self, paths, x, y, done=None) -> None:
         self._record("start_drag", list(paths))
+        self.drag_done = done
+
+    def trash(self, paths) -> bool:
+        self._record("trash", list(paths))
+        return True
 
     def user_active(self) -> None:
         self._record("active")

@@ -638,6 +638,57 @@ def test_drag_files_onto_the_other_computer(file_pair):
     assert not events(b, "clipboard_files")                    # dropped, not pasted
 
 
+def _drag_across(a, b, tmp):
+    src, _ = _make_files(tmp)
+    a.on_mouse_button("left", True)
+    a.backend.drag_paths = [str(src / "photo.bin")]
+    a.on_mouse_move(1919, 540, 0, 0)
+    assert wait_for(lambda: events(b, "start_drag"))
+    a.on_mouse_button("left", False)
+    return src
+
+
+@pytest.mark.parametrize("result", ["copy", None])
+def test_copied_or_cancelled_drop_leaves_the_original(file_pair, result):
+    a, b, tmp = file_pair
+    src = _drag_across(a, b, tmp)
+    b.backend.drag_done(result)
+    time.sleep(0.3)
+    assert not events(a, "trash")
+    assert (src / "photo.bin").exists()
+
+
+def test_moved_drop_bins_the_original(file_pair):
+    a, b, tmp = file_pair
+    src = _drag_across(a, b, tmp)
+    b.backend.drag_done("move")
+    assert wait_for(lambda: events(a, "trash"))
+    assert events(a, "trash")[-1][1] == [str(src / "photo.bin")]
+
+
+def test_move_only_for_files_that_were_dragged(file_pair):
+    a, b, tmp = file_pair
+    src, _ = _make_files(tmp)
+    a.backend.user_copies_files([str(src / "photo.bin")])     # copied, not dragged
+    assert wait_for(lambda: a._offers)
+    oid = next(iter(a._offers))
+    b._send(a.id, {"t": "moved", "id": oid})                   # a bogus "moved"
+    time.sleep(0.3)
+    assert not events(a, "trash")
+
+
+def test_shortcut_drop_keeps_the_received_copy(file_pair):
+    a, b, tmp = file_pair
+    import opensharemouse.files as fxmod
+    _drag_across(a, b, tmp)
+    from pathlib import Path
+    dragged = Path(events(b, "start_drag")[-1][1][0])
+    b.backend.drag_done("link")
+    assert (dragged.parent / fxmod.KEEP_MARK).exists()
+    fxmod.cleanup(dragged.parent.parent, keep=0)
+    assert dragged.exists()                                    # the shortcut still works
+
+
 def test_drag_back_from_the_other_computer(file_pair):
     a, b, tmp = file_pair
     src, _ = _make_files(tmp)

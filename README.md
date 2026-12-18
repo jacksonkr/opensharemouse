@@ -35,7 +35,10 @@ ShareMouse.
   it around left/right and top/bottom (off by default)
 - Clipboard shared automatically: text, formatting (HTML/RTF) and images
 - Copy files and folders in Explorer or Finder, paste them on the other computer
-- Drag files and folders across the screen edge and drop them on the other computer
+- Drag files and folders across the screen edge and drop them on the other computer.
+  Drops copy by default; the usual keys of the computer you drop on pick another
+  action: Windows Shift moves, Ctrl+Shift or Alt makes a shortcut; Mac Cmd moves,
+  Option+Cmd makes an alias. A move puts the originals in the Recycle Bin / Trash.
 - Sleep and lock screens: the shared mouse wakes a computer's display, connected computers
   don't fall asleep by themselves, Wake-on-LAN wakes ones that did, and you can type a Mac's
   lock-screen password with the shared keyboard
@@ -148,6 +151,8 @@ hands the pointer back, or on to the next computer in the layout.
   there, and the files are fetched like a copy. The other computer then starts
   a real drag with them under your still-held button, so you drop them where
   you like. Let go too early and they land on the clipboard instead.
+  After a move, the source computer bins the originals (only for files it
+  dragged away); after a shortcut, the received copy is kept for it to point to.
 
 ## Development
 

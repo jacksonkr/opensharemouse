@@ -36,6 +36,7 @@ log = logging.getLogger("opensharemouse.files")
 CHUNK = 512 * 1024
 MAX_ENTRIES = 20000
 KEEP_OFFERS = 3                # received offers kept on disk (older ones are deleted)
+KEEP_MARK = ".opensharemouse-keep"
 MAX_AGE = 24 * 3600            # received files older than this are cleaned up at start
 
 _BAD_WIN = re.compile(r'[<>:"|?*\x00-\x1f]')
@@ -260,6 +261,7 @@ def cleanup(dest_root: Path, keep: int = KEEP_OFFERS, max_age: Optional[float] =
                       key=lambda d: d.stat().st_mtime, reverse=True)
     except OSError:
         return
+    dirs = [d for d in dirs if not (d / KEEP_MARK).exists()]   # shortcuts point there
     now = time.time()
     for i, d in enumerate(dirs):
         try:
@@ -268,6 +270,14 @@ def cleanup(dest_root: Path, keep: int = KEEP_OFFERS, max_age: Optional[float] =
             continue
         if i >= keep or old:
             shutil.rmtree(d, ignore_errors=True)
+
+
+def keep(dest_root: Path, offer_id: str) -> None:
+    """A shortcut / alias was made to these received files: never clean them up."""
+    try:
+        (dest_root / safe_name(offer_id) / KEEP_MARK).touch()
+    except OSError:
+        pass
 
 
 def describe(names: List[str], count: int, size: int) -> str:

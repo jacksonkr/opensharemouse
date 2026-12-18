@@ -302,8 +302,21 @@ class WindowsBackend(Backend):
         time.sleep(0.02)
         self._dragdrop().hide()
 
-    def start_drag(self, paths, x, y) -> None:
-        self._dragdrop().start(list(paths), x, y)
+    def start_drag(self, paths, x, y, done=None) -> None:
+        self._dragdrop().start(list(paths), x, y, done)
+
+    def trash(self, paths) -> bool:
+        class SHFILEOPSTRUCTW(ctypes.Structure):
+            _fields_ = [("hwnd", wt.HWND), ("wFunc", wt.UINT), ("pFrom", wt.LPCWSTR),
+                        ("pTo", wt.LPCWSTR), ("fFlags", wt.WORD),
+                        ("fAnyOperationsAborted", wt.BOOL), ("hNameMappings", wt.LPVOID),
+                        ("lpszProgressTitle", wt.LPCWSTR)]
+        FO_DELETE = 3
+        flags = 0x4 | 0x10 | 0x40 | 0x400      # silent, no confirm, undoable, no error UI
+        op = SHFILEOPSTRUCTW(None, FO_DELETE, "\0".join(paths) + "\0", None, flags)
+        fn = ctypes.windll.shell32.SHFileOperationW
+        fn.argtypes = [ctypes.POINTER(SHFILEOPSTRUCTW)]
+        return fn(ctypes.byref(op)) == 0 and not op.fAnyOperationsAborted
 
     def user_active(self) -> None:
         kernel32.SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)

@@ -236,11 +236,23 @@ class MacBackend(Backend):
             time.sleep(0.03)
         self.inject_button("left", False)
 
-    def start_drag(self, paths, x, y) -> None:
+    def start_drag(self, paths, x, y, done=None) -> None:
         if getattr(self, "_dragger", None) is None:
             from .dnd_macos import DragStarter
             self._dragger = DragStarter()
-        self._dragger.start(paths, x, y, lambda: self.inject_button("left", True))
+        self._dragger.start(paths, x, y, lambda: self.inject_button("left", True), done)
+
+    def trash(self, paths) -> bool:
+        from AppKit import NSURL, NSFileManager
+        ok = True
+        with objc.autorelease_pool():
+            fm = NSFileManager.defaultManager()
+            for p in paths:
+                res = fm.trashItemAtURL_resultingItemURL_error_(
+                    NSURL.fileURLWithPath_(p), None, None)
+                if not (res[0] if isinstance(res, tuple) else res):
+                    ok = False
+        return ok
 
     def user_active(self) -> None:
         # kIOPMUserActiveLocal: like touching the trackpad - wakes the display

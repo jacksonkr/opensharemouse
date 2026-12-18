@@ -6,7 +6,9 @@ Leaving:  while the pointer pushes against the edge with the button held, a
           hands us the data object, from which we read the file list.
 Arriving: a tiny window is put under the pointer and pressed; on that press it
           starts a real drag (DoDragDrop) with the received files, so they can
-          be dropped anywhere - Explorer copies them from the temporary folder.
+          be dropped anywhere.  Copying is the default (the data object says
+          so); Explorer's own keys pick another: Shift moves, Ctrl+Shift or
+          Alt makes a shortcut.
 
 All OLE work happens on one thread with its own message loop (OLE requires a
 single-threaded apartment).  The COM objects are implemented with ctypes.
@@ -37,12 +39,13 @@ WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
 S_OK = 0
 E_NOINTERFACE = ctypes.c_long(0x80004002).value
 DRAGDROP_S_DROP, DRAGDROP_S_CANCEL, DRAGDROP_S_USEDEFAULTCURSORS = 0x40100, 0x40101, 0x40102
-DROPEFFECT_NONE, DROPEFFECT_COPY = 0, 1
+DROPEFFECT_NONE, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_LINK = 0, 1, 2, 4
 MK_LBUTTON = 0x1
 CF_HDROP = 15
 TYMED_HGLOBAL = 1
 DVASPECT_CONTENT = 1
 
+GMEM_MOVEABLE = 0x2
 WM_TIMER, WM_LBUTTONDOWN, WM_APP = 0x0113, 0x0201, 0x8000
 WM_PROBE, WM_HIDE, WM_START = WM_APP + 1, WM_APP + 2, WM_APP + 3
 WS_POPUP = 0x80000000
@@ -51,9 +54,10 @@ LWA_ALPHA = 0x2
 SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
 HWND_TOPMOST = wt.HWND(-1)
 SWP_NOACTIVATE, SWP_SHOWWINDOW = 0x10, 0x40
-MOUSEEVENTF_MOVE, MOUSEEVENTF_LEFTDOWN = 0x1, 0x2
+MOUSEEVENTF_LEFTDOWN = 0x2
 PAD = 12                 # size of our helper window, in pixels
 PROBE_IDLE = 0.4         # hide the probe once the pointer stops pushing for this long
+WIGGLE_EVERY = 0.3       # look again this often while no files have been seen
 
 
 class GUID(ctypes.Structure):
@@ -122,6 +126,12 @@ _sig(user32.SetWindowPos, [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.
                            ctypes.c_int, wt.UINT])
 _sig(user32.SetTimer, [wt.HWND, ctypes.c_size_t, wt.UINT, wt.LPVOID], ctypes.c_size_t)
 _sig(user32.ReleaseCapture, [])
+_sig(user32.SetCursorPos, [ctypes.c_int, ctypes.c_int])
+_sig(user32.RegisterClipboardFormatW, [wt.LPCWSTR], wt.UINT)
+_sig(kernel32.GlobalAlloc, [wt.UINT, ctypes.c_size_t], ctypes.c_void_p)
+_sig(kernel32.GlobalLock, [ctypes.c_void_p], ctypes.c_void_p)
+_sig(kernel32.GlobalUnlock, [ctypes.c_void_p])
+_sig(kernel32.GlobalFree, [ctypes.c_void_p], ctypes.c_void_p)
 _sig(user32.mouse_event, [wt.DWORD, wt.DWORD, wt.DWORD, wt.DWORD, ctypes.c_size_t], None)
 _sig(kernel32.GetModuleHandleW, [wt.LPCWSTR], wt.HMODULE)
 
@@ -140,6 +150,8 @@ _FEEDBACK = ctypes.WINFUNCTYPE(HRESULT, ctypes.c_void_p, wt.DWORD)
 # IDataObject::GetData / IUnknown::Release, called on objects Windows gives us
 _GET_DATA = ctypes.WINFUNCTYPE(HRESULT, ctypes.c_void_p, ctypes.POINTER(FORMATETC),
                                ctypes.POINTER(STGMEDIUM))
+_SET_DATA = ctypes.WINFUNCTYPE(HRESULT, ctypes.c_void_p, ctypes.POINTER(FORMATETC),
+                               ctypes.POINTER(STGMEDIUM), wt.BOOL)
 
 
 class _Com:
@@ -190,6 +202,60 @@ def _files_from(data_object: int) -> Optional[List[str]]:
         ole32.ReleaseStgMedium(ctypes.byref(med))
 
 
+def _get_dword(data_object: int, name: str) -> Optional[int]:
+    fmt = FORMATETC(user32.RegisterClipboardFormatW(name), None, DVASPECT_CONTENT, -1,
+                    TYMED_HGLOBAL)
+    med = STGMEDIUM()
+    if _vcall(data_object, 3, _GET_DATA)(data_object, ctypes.byref(fmt), ctypes.byref(med)) != S_OK:
+        return None
+    try:
+        p = kernel32.GlobalLock(med.hGlobal)
+        if not p:
+            return None
+        try:
+            return ctypes.c_uint32.from_address(p).value
+        finally:
+            kernel32.GlobalUnlock(med.hGlobal)
+    finally:
+        ole32.ReleaseStgMedium(ctypes.byref(med))
+
+
+def _set_dword(data_object: int, name: str, value: int) -> bool:
+    h = kernel32.GlobalAlloc(GMEM_MOVEABLE, 4)
+    if not h:
+        return False
+    p = kernel32.GlobalLock(h)
+    ctypes.c_uint32.from_address(p).value = value
+    kernel32.GlobalUnlock(h)
+    fmt = FORMATETC(user32.RegisterClipboardFormatW(name), None, DVASPECT_CONTENT, -1,
+                    TYMED_HGLOBAL)
+    med = STGMEDIUM(TYMED_HGLOBAL, h, None)
+    if _vcall(data_object, 7, _SET_DATA)(data_object, ctypes.byref(fmt), ctypes.byref(med),
+                                         True) != S_OK:
+        kernel32.GlobalFree(h)
+        return False
+    return True
+
+
+def _effect_name(hr: int, effect: int, data_object: int) -> Optional[str]:
+    """What the drop did.  An "optimized" move (same drive) reports no effect
+    but leaves a note on the data object."""
+    if hr != DRAGDROP_S_DROP:
+        return None
+    for name in ("Logical Performed DropEffect", "Performed DropEffect"):
+        v = _get_dword(data_object, name)
+        if v:
+            effect = v
+            break
+    if effect & DROPEFFECT_MOVE:
+        return "move"
+    if effect & DROPEFFECT_LINK:
+        return "link"
+    if effect & DROPEFFECT_COPY:
+        return "copy"
+    return None
+
+
 def _data_object(paths: List[str]) -> Optional[int]:
     """The shell's own data object for files (what Explorer uses)."""
     folder = os.path.dirname(paths[0])
@@ -226,6 +292,8 @@ class DragDrop:
         self._probe_seen = 0.0
         self._probe_at = (0, 0)
         self._paths: List[str] = []
+        self._done = None
+        self._wiggled = 0.0
         self._thread = threading.Thread(target=self._run, name="osm-dnd", daemon=True)
         self._thread.start()
         self._ready.wait(3)
@@ -249,11 +317,13 @@ class DragDrop:
         if self._hwnd:
             user32.PostMessageW(self._hwnd, WM_HIDE, 0, 0)
 
-    def start(self, paths: List[str], x: float, y: float) -> None:
-        """Begin dragging `paths` from (x, y): the button is pressed for it."""
+    def start(self, paths: List[str], x: float, y: float, done=None) -> None:
+        """Begin dragging `paths` from (x, y): the button is pressed for it.
+        done("copy" | "move" | "link" | None) is called when it's dropped."""
         if not self._hwnd:
             return
         self._paths = list(paths)
+        self._done = done
         self._probe_at = (int(x), int(y))
         user32.PostMessageW(self._hwnd, WM_START, 0, 0)
 
@@ -302,12 +372,15 @@ class DragDrop:
                 self._probe_files = None
                 self._place()
                 user32.SetTimer(hwnd, 1, 100, None)
-                # a zero-distance nudge makes the drag loop notice the window under it
-                user32.mouse_event(MOUSEEVENTF_MOVE, 0, 0, 0, self._magic)
+                self._wiggle()
                 return 0
             if msg == WM_TIMER:
-                if self._mode == "probe" and time.monotonic() - self._probe_seen > PROBE_IDLE:
-                    self._hide_now()
+                if self._mode == "probe":
+                    now = time.monotonic()
+                    if now - self._probe_seen > PROBE_IDLE:
+                        self._hide_now()
+                    elif not self._probe_files and now - self._wiggled > WIGGLE_EVERY:
+                        self._wiggle()
                 return 0
             if msg == WM_HIDE:
                 self._hide_now()
@@ -320,30 +393,54 @@ class DragDrop:
             if msg == WM_LBUTTONDOWN and self._mode == "pad":
                 user32.ShowWindow(hwnd, SW_HIDE)
                 user32.ReleaseCapture()
-                self._drag(self._paths)
+                done, self._done = self._done, None
                 self._mode = None
+                self._drag(self._paths, done)
                 return 0
         except Exception:
             log.exception("drag & drop")
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def _wiggle(self) -> None:
+        """The drag loop only looks for a new drop target when the pointer
+        really moves, and against the screen edge it can't: step it a pixel
+        each way and back (whichever ways the edge allows).  SetCursorPos
+        isn't seen by input hooks, so this isn't mistaken for the user."""
+        self._wiggled = time.monotonic()
+        x, y = self._probe_at
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            user32.SetCursorPos(x + dx, y + dy)
+        user32.SetCursorPos(x, y)
 
     def _hide_now(self) -> None:
         user32.ShowWindow(self._hwnd, SW_HIDE)
         self._mode = None
         self._probe_files = None
 
-    def _drag(self, paths: List[str]) -> None:
+    def _drag(self, paths: List[str], done) -> None:
         obj = _data_object(paths)
         if not obj:
             log.warning("Could not start dragging %s", paths)
             return
+        result = None
         try:
+            # copy unless the user's keys say otherwise (Explorer would move
+            # files out of the temporary folder by default: same drive)
+            _set_dword(obj, "Preferred DropEffect", DROPEFFECT_COPY)
             effect = wt.DWORD()
-            hr = ole32.DoDragDrop(obj, self._source.ptr, DROPEFFECT_COPY, ctypes.byref(effect))
-            log.info("Drag finished: %s", "dropped" if hr == DRAGDROP_S_DROP and effect.value
-                     else "cancelled")
+            hr = ole32.DoDragDrop(obj, self._source.ptr,
+                                  DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
+                                  ctypes.byref(effect))
+            result = _effect_name(hr & 0xFFFFFFFF, effect.value, obj)
+            log.info("Drag finished: %s", {"copy": "copied", "move": "moved",
+                                           "link": "shortcut made"}.get(result, "cancelled"))
         finally:
             _release(obj)
+            if done:
+                try:
+                    done(result)
+                except Exception:
+                    log.exception("after the drop")
 
     # IDropTarget: we only look; nothing is ever dropped on us
     def _drag_enter(self, this, data_object, keys, pt, effect):

@@ -31,6 +31,7 @@ import logging
 import queue
 import random
 import socket
+import sys
 import threading
 import time
 from enum import Enum
@@ -96,6 +97,11 @@ def _clip_desc(fmts: dict) -> str:
     if fmts.get("html") or fmts.get("rtf"):
         parts.append("formatted")
     return ", ".join(parts) or "empty"
+
+
+def _names(paths: List[str]) -> str:
+    first = Path(paths[0]).name
+    return first if len(paths) == 1 else f"{first} and {len(paths) - 1} more"
 
 
 def _offer_desc(offer: dict) -> str:
@@ -177,6 +183,7 @@ class Node:
         # file copy: offers we made (id -> manifest) and the latest one made to us
         self.files_dir = files_dir or fx.default_dir()
         self._offers: Dict[str, list] = {}
+        self._drag_offers: set = set()        # offers that left here by dragging
         self._incoming: Optional[dict] = None
         self._fetching: Optional[dict] = None      # the offer being downloaded
         self.transfer: Optional[dict] = None       # progress, for the UI and tray
@@ -929,6 +936,7 @@ class Node:
         offer = self._make_offer(files)
         if not offer:
             return                  # stays busy until the button is let go
+        self._drag_offers.add(offer["id"])
         log.info("Dragging %s to %s", fx.describe(offer["names"], offer["count"], offer["size"]),
                  self.machine_meta.get(pid, {}).get("name", pid))
         self.backend.cancel_drag(None)
@@ -964,12 +972,47 @@ class Node:
         if ok:
             x, y = pos or self.backend.cursor_pos()
             log.info("Drop %s wherever you like", what)
-            self.backend.start_drag(paths, x, y)
+            self.backend.start_drag(paths, x, y, lambda result: self._dropped(offer, result))
         else:
             log.info("The button was let go before %s arrived: paste them instead", what)
             if self._drag_in is offer:
                 self._drag_in = None
             self._clip_in.put(("files", paths, offer["id"]))
+
+    def _dropped(self, offer: dict, result: Optional[str]) -> None:
+        """Files dragged in from another computer were dropped here."""
+        if result == "move":
+            # moved: the originals go to the Recycle Bin / Trash over there
+            self._send(offer["pid"], {"t": "moved", "id": offer["id"]})
+        elif result == "link":
+            fx.keep(self.files_dir, offer["id"])
+            log.info("Kept the received copy of %s: the shortcut points to it",
+                     _offer_desc(offer))
+
+    def _on_moved(self, pid: str, oid: str) -> None:
+        """Files dragged from here were moved (not copied) on the other computer."""
+        with self._lock:
+            if oid not in self._drag_offers:
+                return               # only ever for files that were dragged away
+            self._drag_offers.discard(oid)
+            entries = self._offers.pop(oid, None)
+        if not entries:
+            return
+        tops = [str(src) for rel, _size, src in entries
+                if "/" not in rel and isinstance(src, (str, Path))]
+        if not tops:
+            return
+        c = self.conns.get(pid)
+        who = c.peer.name if c else pid
+
+        def run():
+            if self.backend.trash(tops):
+                log.info("Moved %s to %s: the originals are in the %s", _names(tops), who,
+                         "Trash" if sys.platform == "darwin" else "Recycle Bin")
+            else:
+                log.warning("Moved %s to %s, but the originals could not be put in the bin",
+                            _names(tops), who)
+        threading.Thread(target=run, daemon=True, name="osm-trash").start()
 
     def transfer_text(self) -> Optional[str]:
         """A line about the latest file copy, while it is news."""
@@ -1152,6 +1195,9 @@ class Node:
         if t == "files":
             self._on_files_offer(pid, msg)
             return
+        if t == "moved":
+            self._on_moved(pid, str(msg.get("id", "")))
+            return
         if t == "screens":
             self._on_peer_screens(pid, _rects(msg.get("rects")))
             return
@@ -1230,6 +1276,7 @@ class Node:
         offer = self._make_offer(files)
         if not offer:
             return False
+        self._drag_offers.add(offer["id"])
         log.info("Dragging %s to %s", fx.describe(offer["names"], offer["count"], offer["size"]),
                  self.machine_meta.get(to, {}).get("name", to))
         self._injected_buttons.discard("left")

@@ -80,9 +80,15 @@ class Backend:
         and let go of the left button (back at `origin`, if given, where a
         drop does nothing).  May block for a moment."""
 
-    def start_drag(self, paths: Sequence[str], x: float, y: float) -> None:
+    def start_drag(self, paths: Sequence[str], x: float, y: float, done=None) -> None:
         """Files dragged in from another computer: press the left button at
-        (x, y) and start a real drag of `paths`.  Letting go drops them."""
+        (x, y) and start a real drag of `paths`.  Letting go drops them; then
+        done("copy" | "move" | "link" | None) is called (any thread).  Copy
+        is the default; the OS's usual keys choose move or link."""
+
+    def trash(self, paths: Sequence[str]) -> bool:
+        """Put files in the Recycle Bin / Trash (they were moved elsewhere)."""
+        return False
 
     def user_active(self) -> None:
         """Count as user activity: wake the display, reset the idle timers."""

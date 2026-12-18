@@ -5,7 +5,9 @@ Leaving:  Finder (like every Mac app) puts what is being dragged on the
           so at the edge we compare it with its value when the button went down.
 Arriving: a tiny, almost transparent panel is put under the pointer and
           pressed; the press starts a real dragging session with the received
-          files, so they can be dropped anywhere (Finder copies them).
+          files, so they can be dropped anywhere.  It copies unless the
+          usual keys say otherwise: Cmd moves, Option+Cmd makes an alias
+          (Finder would move them out of the temporary folder by default).
 AppKit runs on the main thread (the Dock icon's event loop).
 """
 
@@ -15,8 +17,8 @@ import logging
 from typing import Callable, List, Optional
 
 import objc
-from AppKit import (NSURL, NSColor, NSDraggingItem, NSPanel, NSPasteboard, NSScreen, NSView,
-                    NSWorkspace)
+from AppKit import (NSURL, NSColor, NSDraggingItem, NSEvent, NSPanel, NSPasteboard, NSScreen,
+                    NSView, NSWorkspace)
 from Foundation import NSMakeRect
 from PyObjCTools import AppHelper
 
@@ -27,7 +29,29 @@ PAD = 16
 _BORDERLESS, _NONACTIVATING = 0, 1 << 7
 _LEVEL = 1000
 _BEHAVIOR = 1 | 16 | 64 | 256
-_COPY = 1                                        # NSDragOperationCopy
+_COPY, _LINK, _MOVE = 1, 2, 16                    # NSDragOperation...
+_CMD, _OPTION = 1 << 20, 1 << 19                   # NSEventModifierFlag...
+
+
+def _allowed_operation() -> int:
+    """Copy, unless Cmd (move) or Option+Cmd (alias) is held right now."""
+    flags = int(NSEvent.modifierFlags())
+    if flags & _CMD and flags & _OPTION:
+        return _LINK
+    if flags & _CMD:
+        return _MOVE
+    return _COPY
+
+
+def _op_name(operation: int):
+    op = int(operation)
+    if op & _MOVE:
+        return "move"
+    if op & _LINK:
+        return "link"
+    if op & _COPY:
+        return "copy"
+    return None
 
 
 class DragPasteboard:
@@ -66,26 +90,36 @@ class OSMDragView(NSView, protocols=[objc.protocolNamed("NSDraggingSource")]):
             self.owner._close()
 
     def draggingSession_sourceOperationMaskForDraggingContext_(self, session, context):
-        return _COPY
+        try:
+            return _allowed_operation()
+        except Exception:
+            return _COPY
 
     def draggingSession_endedAtPoint_operation_(self, session, point, operation):
-        log.info("Drag finished: %s", "dropped" if operation else "cancelled")
+        result = _op_name(operation)
+        log.info("Drag finished: %s", {"copy": "copied", "move": "moved",
+                                       "link": "alias made"}.get(result, "cancelled"))
         self.owner._close()
+        self.owner._finished(result)
 
 
 class DragStarter:
     def __init__(self) -> None:
         self._panel = None
+        self._done = None
 
     # any thread
-    def start(self, paths: List[str], x: float, y: float, press: Callable[[], None]) -> None:
-        AppHelper.callAfter(self._show, list(paths), x, y, press)
+    def start(self, paths: List[str], x: float, y: float, press: Callable[[], None],
+              done=None) -> None:
+        """done("copy" | "move" | "link" | None) is called once it's dropped."""
+        AppHelper.callAfter(self._show, list(paths), x, y, press, done)
 
     # -- main thread ---------------------------------------------------------------
-    def _show(self, paths, x, y, press) -> None:
+    def _show(self, paths, x, y, press, done=None) -> None:
         try:
             self._close()
             self._paths = paths
+            self._done = done
             main_h = NSScreen.screens()[0].frame().size.height
             frame = NSMakeRect(x - PAD / 2, main_h - y - PAD / 2, PAD, PAD)
             panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
@@ -113,6 +147,14 @@ class DragStarter:
             item.setDraggingFrame_contents_(NSMakeRect(4 * i, -4 * i, 48, 48), ws.iconForFile_(p))
             items.append(item)
         view.beginDraggingSessionWithItems_event_source_(items, event, view)
+
+    def _finished(self, result) -> None:
+        done, self._done = self._done, None
+        if done:
+            try:
+                done(result)
+            except Exception:
+                log.exception("after the drop")
 
     def _close(self) -> None:
         if self._panel is not None:
