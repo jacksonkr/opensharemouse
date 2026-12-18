@@ -49,6 +49,23 @@ class _Delegate(NSObject):
     def restart_(self, sender):
         self.shell.restart()
 
+    def where_(self, timer):
+        """Say where the menu bar icon ended up (a full menu bar on a Mac with a
+        notch hides the icons that don't fit)."""
+        try:
+            item = self.shell._bar_item
+            win = item.button().window() if item.button() is not None else None
+            if win is None:
+                log.info("Menu bar icon: not placed")
+                return
+            f = win.frame()
+            scr = win.screen()
+            log.info("Menu bar icon at x=%.0f (width %.0f) on a %.0f-wide screen; visible=%s",
+                     f.origin.x, f.size.width, scr.frame().size.width if scr else -1,
+                     bool(item.isVisible()) and bool(win.isVisible()))
+        except Exception:
+            log.exception("menu bar icon")
+
     def quit_(self, sender):
         self.shell.quit()
 
@@ -147,9 +164,13 @@ class MacShell(Shell):
         self._bar_item = NSStatusBar.systemStatusBar().statusItemWithLength_(
             NSVariableStatusItemLength)
         self._bar_item.setMenu_(delegate.menu)
+        self._bar_item.setAutosaveName_("OpenShareMouse")
+        self._bar_item.setVisible_(True)
         btn = self._bar_item.button()
         if btn is not None:
             btn.setImagePosition_(2)          # NSImageLeft: icon, then any percentage
+        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            3.0, delegate, "where:", None, False)
         self._delegate = delegate  # keep alive
         self._update()
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(

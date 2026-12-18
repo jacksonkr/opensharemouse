@@ -39,6 +39,7 @@ ShareMouse.
   Drops copy by default; the usual keys of the computer you drop on pick another
   action: Windows Shift moves, Ctrl+Shift or Alt makes a shortcut; Mac Cmd moves,
   Option+Cmd makes an alias. A move puts the originals in the Recycle Bin / Trash.
+  Changed your mind mid-drag? Carry it back across the edge and drop it at home.
 - Sleep and lock screens: the shared mouse wakes a computer's display, connected computers
   don't fall asleep by themselves, Wake-on-LAN wakes ones that did, and you can type a Mac's
   lock-screen password with the shared keyboard

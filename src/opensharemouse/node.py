@@ -228,6 +228,7 @@ class Node:
         self._drag_origin: Optional[tuple] = None
         self._drag_in: Optional[dict] = None
         self._drag_busy = False
+        self._drag_start_at: Optional[tuple] = None
         self._drag_hold = 0.0       # until then the pointer stays put: a drag is starting
 
         # observers (used by tests / future UI)
@@ -926,6 +927,12 @@ class Node:
         held (hook thread).  If it's a file drag, take it across."""
         if self._drag_busy:
             return True
+        back = self._drag_back(pid)
+        if back:
+            self._drag_busy = True
+            threading.Thread(target=self._drag_back_local, args=(pid, x, y, side, tx, ty, back),
+                             daemon=True, name="osm-drag").start()
+            return True
         files = self.backend.drag_files(x, y)
         if not files:
             return False            # not a file drag (or not known yet): let the OS see it
@@ -949,10 +956,65 @@ class Node:
             self._switch_to(pid, x, y, side, tx, ty, drag=offer)
         self._drag_busy = False
 
+    def _drag_back(self, to: str) -> Optional[dict]:
+        """Carrying a drag that came from `to`, back toward it: the drag that
+        hands it the files it already has."""
+        offer = self._drag_in
+        if not offer or not offer.get("started") or offer.get("local") or offer["pid"] != to:
+            return None
+        return {"id": offer["id"], "src": offer["pid"], "port": offer["port"],
+                "names": offer["names"], "count": offer["count"], "size": offer["size"]}
+
+    def _drag_back_local(self, pid, x, y, side, tx, ty, back) -> None:
+        log.info("Dragging %s back to %s", _offer_desc(self._drag_in or back),
+                 self.machine_meta.get(pid, {}).get("name", pid))
+        with self._lock:
+            self._drag_in = None
+        self.backend.cancel_drag(None)               # ends our drag: nothing is dropped
+        with self._lock:
+            if self.mode != Mode.LOCAL or pid not in self.conns:
+                return
+            self._buttons_down.discard("left")
+            self._switch_to(pid, x, y, side, tx, ty, drag=back)
+        self._drag_busy = False
+
+    def _drag_returned(self, drag: dict) -> None:
+        """A drag of our own files came back: pick them up again here."""
+        oid = str(drag.get("id", ""))
+        with self._lock:
+            entries = self._offers.get(oid)
+        if not entries:
+            return
+        paths = [str(src) for rel, _size, src in entries
+                 if "/" not in rel and isinstance(src, (str, Path))]
+        if not paths:
+            return
+        offer = {"id": oid, "kind": "files", "pid": self.id, "from": self.cfg.name,
+                 "port": self.listen_port, "names": [Path(p).name for p in paths],
+                 "count": len(paths), "size": int(drag.get("size", 0)), "drag": True,
+                 "local": True}
+        self._drag_in = offer
+        log.info("%s came back", _offer_desc(offer))
+
+        def go():
+            # the button press follows the pointer's arrival: wait for it
+            deadline = time.monotonic() + 0.5
+            while time.monotonic() < deadline and self._drag_in is offer:
+                if ((self.mode == Mode.CONTROLLED and "left" in self._injected_buttons)
+                        or (self.mode == Mode.LOCAL and "left" in self._phys_buttons)):
+                    break
+                time.sleep(0.01)
+            if self._drag_in is offer:
+                self._finish_drag(offer, paths, _offer_desc(offer))
+        threading.Thread(target=go, daemon=True, name="osm-drag").start()
+
     def _drag_arrived(self, pid: str, drag: dict) -> None:
         """Files are being dragged onto this computer: fetch them, then carry on
         the drag here (if the button is still held by then)."""
         if not self._drag_enabled():
+            return
+        if str(drag.get("src", "")) == self.id:
+            self._drag_returned(drag)
             return
         offer = self._parse_offer(pid, drag, "files")
         if offer is None:
@@ -973,6 +1035,7 @@ class Node:
             pos = self._vpos if self.mode == Mode.CONTROLLED else None
         if ok:
             x, y = pos or self.backend.cursor_pos()
+            self._drag_start_at = (x, y)
             # hold the pointer still until the press lands on the drag pad
             self._drag_hold = time.monotonic() + DRAG_HOLD
             log.info("Drop %s wherever you like", what)
@@ -992,8 +1055,17 @@ class Node:
         if result == "started":
             return
         if result == "failed":
+            if offer.get("local"):
+                with self._lock:
+                    if self._drag_in is offer:
+                        self._drag_in = None
+                    self._injected_buttons.discard("left")
+                self.backend.cancel_drag(None)
+                return
             threading.Thread(target=self._drag_failed, args=(offer, paths), daemon=True,
                              name="osm-drag").start()
+            return
+        if offer.get("local"):
             return
         if result == "move":
             # moved: the originals go to the Recycle Bin / Trash over there
@@ -1268,8 +1340,8 @@ class Node:
         nx, ny = x0 + dx, y0 + dy
         self._ctrail = (self._ctrail + [(dx, dy)])[-TRAIL:]
         cx, cy = geometry.clamp(self.screens, nx, ny)
-        dragging = (self._injected_buttons == {"left"} and self._drag_in is None
-                    and self._drag_enabled())
+        dragging = (self._injected_buttons == {"left"} and self._drag_enabled()
+                    and (self._drag_in is None or bool(self._drag_in.get("started"))))
         if (nx, ny) != (cx, cy) and (not self._injected_buttons or dragging):
             # Pushing past one of our edges: is another computer there?
             direction = (sum(d[0] for d in self._ctrail), sum(d[1] for d in self._ctrail))
@@ -1297,6 +1369,17 @@ class Node:
 
     def _drag_out_controlled(self, to: str, cx: float, cy: float, tx: float, ty: float) -> bool:
         """Files dragged here (by the controller's mouse) leave across our edge."""
+        back = self._drag_back(to)
+        if back:
+            log.info("Dragging %s back to %s", _offer_desc(self._drag_in),
+                     self.machine_meta.get(to, {}).get("name", to))
+            self._drag_in = None
+            self._injected_buttons.discard("left")
+            self.backend.cancel_drag(self._drag_start_at)   # let go on our own pad: no-op
+            self._hand_off(to, tx, ty, drag=back)
+            return True
+        if self._drag_in is not None:
+            return False              # carrying someone else's drag: no further for now
         files = self.backend.drag_files(cx, cy)
         if not files:
             return False

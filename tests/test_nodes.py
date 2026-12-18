@@ -718,6 +718,43 @@ def test_pointer_held_still_until_the_drag_starts(file_pair):
     assert wait_for(lambda: b._vpos != before)
 
 
+def test_drag_carried_back_to_where_it_came_from(file_pair):
+    a, b, tmp = file_pair
+    src, _ = _make_files(tmp)
+    a.on_mouse_button("left", True)
+    a.backend.drag_paths = [str(src / "photo.bin")]
+    a.on_mouse_move(1919, 540, 0, 0)                           # A -> B with the file
+    assert wait_for(lambda: events(b, "start_drag"))
+    b.backend.drag_done("started")
+    a.on_mouse_move(0, 0, -5000, 0)                            # ...and back across B's left edge
+    assert wait_for(lambda: a.mode == Mode.LOCAL)
+    assert any(e[0] == "cancel_drag" for e in b.backend.events)   # B's drag ended
+    assert wait_for(lambda: events(a, "start_drag"))           # A drags the original again
+    assert events(a, "start_drag")[-1][1] == [str(src / "photo.bin")]
+    a.backend.drag_done("move")                                # moved within A by the OS
+    time.sleep(0.2)
+    assert not events(a, "trash") and not events(b, "trash")
+    a.on_mouse_button("left", False)
+
+
+def test_drag_from_b_carried_back_to_b(file_pair):
+    a, b, tmp = file_pair
+    src, _ = _make_files(tmp)
+    a.on_mouse_move(1919, 540, 0, 0)                           # pointer on B
+    assert wait_for(lambda: b.mode == Mode.CONTROLLED)
+    a.on_mouse_move(0, 0, 100, 0)
+    a.on_mouse_button("left", True)
+    assert wait_for(lambda: "left" in b._injected_buttons)
+    b.backend.drag_paths = [str(src / "photo.bin")]
+    a.on_mouse_move(0, 0, -5000, 0)                            # B -> A with the file
+    assert wait_for(lambda: events(a, "start_drag"))
+    a.backend.drag_done("started")
+    assert a.on_mouse_move(1919, 540, 0, 0) is True            # back to B
+    assert wait_for(lambda: a.mode == Mode.CONTROLLING)
+    assert wait_for(lambda: events(b, "start_drag"))
+    assert events(b, "start_drag")[-1][1] == [str(src / "photo.bin")]
+
+
 def test_drag_back_from_the_other_computer(file_pair):
     a, b, tmp = file_pair
     src, _ = _make_files(tmp)
