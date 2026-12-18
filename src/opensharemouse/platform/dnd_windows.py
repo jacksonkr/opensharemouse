@@ -55,7 +55,8 @@ SW_HIDE, SW_SHOWNOACTIVATE = 0, 4
 HWND_TOPMOST = wt.HWND(-1)
 SWP_NOACTIVATE, SWP_SHOWWINDOW = 0x10, 0x40
 MOUSEEVENTF_LEFTDOWN = 0x2
-PAD = 12                 # size of our helper window, in pixels
+PAD = 40                 # size of our helper window, in pixels
+START_WAIT_MS = 800      # give up if the press hasn't reached the pad by then
 PROBE_IDLE = 0.4         # hide the probe once the pointer stops pushing for this long
 WIGGLE_EVERY = 0.3       # look again this often while no files have been seen
 
@@ -127,6 +128,8 @@ _sig(user32.SetWindowPos, [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.
 _sig(user32.SetTimer, [wt.HWND, ctypes.c_size_t, wt.UINT, wt.LPVOID], ctypes.c_size_t)
 _sig(user32.ReleaseCapture, [])
 _sig(user32.SetCursorPos, [ctypes.c_int, ctypes.c_int])
+_sig(user32.GetCursorPos, [ctypes.POINTER(wt.POINT)])
+_sig(user32.KillTimer, [wt.HWND, ctypes.c_size_t])
 _sig(user32.RegisterClipboardFormatW, [wt.LPCWSTR], wt.UINT)
 _sig(kernel32.GlobalAlloc, [wt.UINT, ctypes.c_size_t], ctypes.c_void_p)
 _sig(kernel32.GlobalLock, [ctypes.c_void_p], ctypes.c_void_p)
@@ -374,6 +377,15 @@ class DragDrop:
                 user32.SetTimer(hwnd, 1, 100, None)
                 self._wiggle()
                 return 0
+            if msg == WM_TIMER and wparam == 2:
+                user32.KillTimer(hwnd, 2)
+                if self._mode == "pad":
+                    log.warning("The drag didn't start here (the press missed it)")
+                    self._hide_now()
+                    done, self._done = self._done, None
+                    if done:
+                        done("failed")
+                return 0
             if msg == WM_TIMER:
                 if self._mode == "probe":
                     now = time.monotonic()
@@ -387,10 +399,15 @@ class DragDrop:
                 return 0
             if msg == WM_START:
                 self._mode = "pad"
+                pt = wt.POINT()                    # where the pointer is now
+                if user32.GetCursorPos(ctypes.byref(pt)):
+                    self._probe_at = (pt.x, pt.y)
                 self._place()
+                user32.SetTimer(hwnd, 2, START_WAIT_MS, None)
                 user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, self._magic)
                 return 0
             if msg == WM_LBUTTONDOWN and self._mode == "pad":
+                user32.KillTimer(hwnd, 2)
                 user32.ShowWindow(hwnd, SW_HIDE)
                 user32.ReleaseCapture()
                 done, self._done = self._done, None

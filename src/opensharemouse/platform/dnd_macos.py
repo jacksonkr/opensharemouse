@@ -17,7 +17,7 @@ import logging
 from typing import Callable, List, Optional
 
 import objc
-from AppKit import (NSURL, NSColor, NSDraggingItem, NSEvent, NSPanel, NSPasteboard, NSScreen,
+from AppKit import (NSURL, NSColor, NSDraggingItem, NSEvent, NSPanel, NSPasteboard,
                     NSView, NSWorkspace)
 from Foundation import NSMakeRect
 from PyObjCTools import AppHelper
@@ -25,7 +25,8 @@ from PyObjCTools import AppHelper
 log = logging.getLogger("opensharemouse.dnd")
 
 DRAG_PASTEBOARD = "Apple CFPasteboard drag"     # NSPasteboardNameDrag
-PAD = 16
+PAD = 48                  # big enough to still be under the pointer when pressed
+START_WAIT = 0.8          # give up if the press hasn't reached our panel by then
 _BORDERLESS, _NONACTIVATING = 0, 1 << 7
 _LEVEL = 1000
 _BEHAVIOR = 1 | 16 | 64 | 256
@@ -84,6 +85,7 @@ class OSMDragView(NSView, protocols=[objc.protocolNamed("NSDraggingSource")]):
 
     def mouseDown_(self, event):
         try:
+            self.owner._pressed = True
             self.owner._begin_session(self, event)
         except Exception:
             log.exception("starting the drag")
@@ -107,6 +109,7 @@ class DragStarter:
     def __init__(self) -> None:
         self._panel = None
         self._done = None
+        self._pressed = False
 
     # any thread
     def start(self, paths: List[str], x: float, y: float, press: Callable[[], None],
@@ -120,8 +123,10 @@ class DragStarter:
             self._close()
             self._paths = paths
             self._done = done
-            main_h = NSScreen.screens()[0].frame().size.height
-            frame = NSMakeRect(x - PAD / 2, main_h - y - PAD / 2, PAD, PAD)
+            self._pressed = False
+            # where the pointer is now (it may have moved since x, y)
+            loc = NSEvent.mouseLocation()
+            frame = NSMakeRect(loc.x - PAD / 2, loc.y - PAD / 2, PAD, PAD)
             panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
                 frame, _BORDERLESS | _NONACTIVATING, 2, False)
             panel.setLevel_(_LEVEL)
@@ -135,9 +140,26 @@ class DragStarter:
             panel.setContentView_(view)
             panel.orderFrontRegardless()
             self._panel = panel
-            press()                       # the press lands on the panel: mouseDown_
+            # let the window server see the panel, then press on it (mouseDown_)
+            AppHelper.callLater(0.03, self._press, press)
+            AppHelper.callLater(START_WAIT, self._check_started, panel)
         except Exception:
             log.exception("preparing the drag")
+            self._close()
+            self._finished("failed")
+
+    def _press(self, press) -> None:
+        if self._panel is None:
+            return
+        loc = NSEvent.mouseLocation()               # still right under the pointer
+        self._panel.setFrameOrigin_((loc.x - PAD / 2, loc.y - PAD / 2))
+        press()
+
+    def _check_started(self, panel) -> None:
+        if self._panel is panel and not self._pressed:
+            log.warning("The drag didn't start here (the press missed it)")
+            self._close()
+            self._finished("failed")
 
     def _begin_session(self, view, event) -> None:
         items = []

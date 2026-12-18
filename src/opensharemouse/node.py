@@ -972,15 +972,21 @@ class Node:
         if ok:
             x, y = pos or self.backend.cursor_pos()
             log.info("Drop %s wherever you like", what)
-            self.backend.start_drag(paths, x, y, lambda result: self._dropped(offer, result))
+            self.backend.start_drag(paths, x, y,
+                                    lambda result: self._dropped(offer, paths, result))
         else:
             log.info("The button was let go before %s arrived: paste them instead", what)
             if self._drag_in is offer:
                 self._drag_in = None
             self._clip_in.put(("files", paths, offer["id"]))
 
-    def _dropped(self, offer: dict, result: Optional[str]) -> None:
-        """Files dragged in from another computer were dropped here."""
+    def _dropped(self, offer: dict, paths: List[str], result: Optional[str]) -> None:
+        """Files dragged in from another computer were dropped here (or the
+        drag couldn't be started: "failed")."""
+        if result == "failed":
+            threading.Thread(target=self._drag_failed, args=(offer, paths), daemon=True,
+                             name="osm-drag").start()
+            return
         if result == "move":
             # moved: the originals go to the Recycle Bin / Trash over there
             self._send(offer["pid"], {"t": "moved", "id": offer["id"]})
@@ -988,6 +994,17 @@ class Node:
             fx.keep(self.files_dir, offer["id"])
             log.info("Kept the received copy of %s: the shortcut points to it",
                      _offer_desc(offer))
+
+    def _drag_failed(self, offer: dict, paths: List[str]) -> None:
+        """Our press missed the drag pad and may have grabbed something else:
+        cancel that (Esc), let go, and offer the files for pasting instead."""
+        with self._lock:
+            if self._drag_in is offer:
+                self._drag_in = None
+            self._injected_buttons.discard("left")
+        self.backend.cancel_drag(None)
+        log.info("Paste %s instead", _offer_desc(offer))
+        self._clip_in.put(("files", paths, offer["id"]))
 
     def _on_moved(self, pid: str, oid: str) -> None:
         """Files dragged from here were moved (not copied) on the other computer."""

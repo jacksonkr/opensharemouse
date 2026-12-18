@@ -689,6 +689,19 @@ def test_shortcut_drop_keeps_the_received_copy(file_pair):
     assert dragged.exists()                                    # the shortcut still works
 
 
+def test_drag_that_cannot_start_falls_back_to_paste(file_pair):
+    a, b, tmp = file_pair
+    src, _ = _make_files(tmp)
+    a.on_mouse_button("left", True)
+    a.backend.drag_paths = [str(src / "photo.bin")]
+    a.on_mouse_move(1919, 540, 0, 0)
+    assert wait_for(lambda: events(b, "start_drag"))
+    b.backend.drag_done("failed")                              # the press missed the pad
+    assert wait_for(lambda: events(b, "clipboard_files"))
+    assert any(e[0] == "cancel_drag" for e in b.backend.events)   # stray press undone
+    assert b._drag_in is None and "left" not in b._injected_buttons
+
+
 def test_drag_back_from_the_other_computer(file_pair):
     a, b, tmp = file_pair
     src, _ = _make_files(tmp)
