@@ -12,8 +12,8 @@ behavior. It is not affiliated with, endorsed by, or sponsored by ShareMouse or
 its developers. If you need a supported commercial product, check out
 ShareMouse.
 
-> Status: **0.4 – early**. Mouse, keyboard, clipboard (text, formatting,
-> images) and file copy/paste work. Drag & drop between computers is next on the roadmap.
+> Status: **0.5 – early**. Mouse, keyboard, clipboard (text, formatting,
+> images), file copy/paste and drag & drop work.
 
 ## Features
 
@@ -35,6 +35,7 @@ ShareMouse.
   it around left/right and top/bottom (off by default)
 - Clipboard shared automatically: text, formatting (HTML/RTF) and images
 - Copy files and folders in Explorer or Finder, paste them on the other computer
+- Drag files and folders across the screen edge and drop them on the other computer
 - Sleep and lock screens: the shared mouse wakes a computer's display, connected computers
   don't fall asleep by themselves, Wake-on-LAN wakes ones that did, and you can type a Mac's
   lock-screen password with the shared keyboard
@@ -142,6 +143,11 @@ hands the pointer back, or on to the next computer in the layout.
   temporary folder and put them on their own clipboard. Copies up to 100 MB are
   fetched at once; bigger ones when the pointer arrives, where you'd paste them.
   Copied images take the same route, as PNG.
+- Dragging: at the edge, a file drag is recognised (macOS: the system drag
+  pasteboard; Windows: a tiny OLE drop target under the pointer), cancelled
+  there, and the files are fetched like a copy. The other computer then starts
+  a real drag with them under your still-held button, so you drop them where
+  you like. Let go too early and they land on the clipboard instead.
 
 ## Development
 
@@ -159,7 +165,7 @@ backend, so they never touch your real mouse or keyboard.
 - [x] Clipboard: text, formatting and images
 - [x] Display Manager with shared layout and settings page
 - [x] Copy/paste files between computers
-- [ ] Drag & drop files across screens
+- [x] Drag & drop files across screens
 - [x] Tray / Dock status icon, start at login
 - [ ] Signed, standalone Windows and macOS apps
 - [ ] Linux

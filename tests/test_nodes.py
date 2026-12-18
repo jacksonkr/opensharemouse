@@ -616,3 +616,70 @@ def test_pushing_toward_a_sleeping_computer_wakes_it(pair, monkeypatch):
     a.on_mouse_move(1919, 541, 0, 0)            # rate-limited: no second packet
     time.sleep(0.3)
     assert sent == ["aa:bb:cc:dd:ee:ff"]
+
+
+# --- dragging files across the edge -----------------------------------------------------
+def test_drag_files_onto_the_other_computer(file_pair):
+    a, b, tmp = file_pair
+    src, big = _make_files(tmp)
+    a.on_mouse_button("left", True)
+    a.backend.drag_paths = [str(src / "photo.bin")]
+    assert a.on_mouse_move(1919, 540, 0, 0) is True
+    assert wait_for(lambda: a.mode == Mode.CONTROLLING)
+    assert ("cancel_drag", None) in a.backend.events          # cancelled at home
+    assert wait_for(lambda: events(b, "start_drag"))           # carried on over there
+    from pathlib import Path
+    dragged = Path(events(b, "start_drag")[-1][1][0])
+    assert dragged.name == "photo.bin" and dragged.read_bytes() == big
+    assert "left" in b._injected_buttons
+    a.on_mouse_button("left", False)                           # drop
+    assert wait_for(lambda: ("button", "left", False) in b.backend.events)
+    assert b._drag_in is None
+    assert not events(b, "clipboard_files")                    # dropped, not pasted
+
+
+def test_drag_back_from_the_other_computer(file_pair):
+    a, b, tmp = file_pair
+    src, _ = _make_files(tmp)
+    a.on_mouse_move(1919, 540, 0, 0)                           # pointer on B
+    assert wait_for(lambda: b.mode == Mode.CONTROLLED)
+    a.on_mouse_move(0, 0, 100, 0)
+    a.on_mouse_button("left", True)                            # press on B...
+    assert wait_for(lambda: "left" in b._injected_buttons)
+    b.backend.drag_paths = [str(src / "Folder")]               # ...and drag a folder
+    a.on_mouse_move(0, 0, -500, 0)                             # back across B's left edge
+    assert wait_for(lambda: a.mode == Mode.LOCAL)
+    assert any(e[0] == "cancel_drag" and e[1] for e in b.backend.events)   # dropped at origin
+    assert wait_for(lambda: events(a, "start_drag"))
+    from pathlib import Path
+    assert (Path(events(a, "start_drag")[-1][1][0]) / "sub" / "deep.txt").read_bytes() == b"deep"
+    a.on_mouse_button("left", False)
+    assert a._drag_in is None
+
+
+def test_let_go_before_dragged_files_arrive(file_pair, monkeypatch):
+    a, b, tmp = file_pair
+    import opensharemouse.files as fxmod
+    real = fxmod.receive
+
+    def slow(*args, **kw):
+        time.sleep(0.6)
+        return real(*args, **kw)
+    monkeypatch.setattr(fxmod, "receive", slow)
+    src, _ = _make_files(tmp)
+    a.on_mouse_button("left", True)
+    a.backend.drag_paths = [str(src / "photo.bin")]
+    a.on_mouse_move(1919, 540, 0, 0)
+    assert wait_for(lambda: a.mode == Mode.CONTROLLING)
+    a.on_mouse_button("left", False)                           # let go too early
+    assert wait_for(lambda: events(b, "clipboard_files"))      # paste them instead
+    assert not events(b, "start_drag")
+    assert ("button", "left", True) not in b.backend.events    # no stray click
+
+
+def test_button_held_without_files_does_not_cross(pair):
+    a, b = pair
+    a.on_mouse_button("left", True)                            # e.g. selecting text
+    assert a.on_mouse_move(1919, 540, 0, 0) is False
+    time.sleep(0.2)
+    assert a.mode == Mode.LOCAL

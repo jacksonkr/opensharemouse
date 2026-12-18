@@ -216,6 +216,32 @@ class MacBackend(Backend):
         self._ready.set()
         Quartz.CFRunLoopRun()
 
+    # -- drag & drop -------------------------------------------------------------
+    def _drag_pb(self):
+        if getattr(self, "_dragpb", None) is None:
+            from .dnd_macos import DragPasteboard
+            self._dragpb = DragPasteboard()
+        return self._dragpb
+
+    def drag_files(self, x, y):
+        return self._drag_pb().files()
+
+    def cancel_drag(self, origin) -> None:
+        for down in (True, False):                      # Esc cancels a drag
+            ev = Quartz.CGEventCreateKeyboardEvent(self._src, 53, down)
+            self._post(ev, 0)
+        time.sleep(0.06)
+        if origin:
+            self.inject_move(origin[0], origin[1], 0, 0)
+            time.sleep(0.03)
+        self.inject_button("left", False)
+
+    def start_drag(self, paths, x, y) -> None:
+        if getattr(self, "_dragger", None) is None:
+            from .dnd_macos import DragStarter
+            self._dragger = DragStarter()
+        self._dragger.start(paths, x, y, lambda: self.inject_button("left", True))
+
     def user_active(self) -> None:
         # kIOPMUserActiveLocal: like touching the trackpad - wakes the display
         ret, _ = _iokit_fn("IOPMAssertionDeclareUserActivity")(
@@ -270,6 +296,8 @@ class MacBackend(Backend):
                 return h.on_mouse_move(loc.x, loc.y, dx, dy)
             return h.on_mouse_move(loc.x, loc.y, 0, 0)
         if etype in (EV_LDOWN, EV_LUP):
+            if etype == EV_LDOWN:
+                self._drag_pb().button_down()
             return h.on_mouse_button("left", etype == EV_LDOWN)
         if etype in (EV_RDOWN, EV_RUP):
             return h.on_mouse_button("right", etype == EV_RDOWN)
@@ -418,6 +446,8 @@ class MacBackend(Backend):
         else:
             etype = EV_ODOWN if down else EV_OUP
         if down:
+            if button == "left":
+                self._drag_pb().button_down()
             self._buttons.add(button)
             t, b, lx, ly = self._last_click
             now = time.monotonic()

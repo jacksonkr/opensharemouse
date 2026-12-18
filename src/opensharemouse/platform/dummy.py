@@ -32,6 +32,7 @@ class DummyBackend(Backend):
         self._clip_seq = 0
         self._lock = threading.Lock()
         self.locked = False
+        self.drag_paths = None       # tests: files "being dragged" here
 
     def _record(self, *ev) -> None:
         with self._lock:
@@ -43,6 +44,16 @@ class DummyBackend(Backend):
 
     def stop(self) -> None:
         pass
+
+    def drag_files(self, x, y):
+        return list(self.drag_paths) if self.drag_paths else None
+
+    def cancel_drag(self, origin) -> None:
+        self.drag_paths = None
+        self._record("cancel_drag", origin and (round(origin[0]), round(origin[1])))
+
+    def start_drag(self, paths, x, y) -> None:
+        self._record("start_drag", list(paths))
 
     def user_active(self) -> None:
         self._record("active")

@@ -225,6 +225,7 @@ class WindowsBackend(Backend):
         self._wheel_rem = [0.0, 0.0]
         self._clip_hwnd = None
         self._overlay = None
+        self._dnd = None
         self._last_hook_event = time.monotonic()
 
     # -- lifecycle ---------------------------------------------------------
@@ -277,6 +278,32 @@ class WindowsBackend(Backend):
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
         self._remove_hooks()
+
+    # -- drag & drop -------------------------------------------------------------
+    def _dragdrop(self):
+        if self._dnd is None:
+            from .dnd_windows import DragDrop
+            self._dnd = DragDrop(INJECT_MAGIC)
+        return self._dnd
+
+    def drag_files(self, x, y):
+        return self._dragdrop().probe(x, y)
+
+    def cancel_drag(self, origin) -> None:
+        # Esc cancels the drag in whatever program started it; then let go
+        # (over our probe window, or back at the origin, where nothing happens)
+        self.inject_key("escape", True)
+        self.inject_key("escape", False)
+        time.sleep(0.06)
+        if origin:
+            self.inject_move(origin[0], origin[1], 0, 0)
+            time.sleep(0.02)
+        self._send(self._mouse_input(MOUSEEVENTF_LEFTUP))
+        time.sleep(0.02)
+        self._dragdrop().hide()
+
+    def start_drag(self, paths, x, y) -> None:
+        self._dragdrop().start(list(paths), x, y)
 
     def user_active(self) -> None:
         kernel32.SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)

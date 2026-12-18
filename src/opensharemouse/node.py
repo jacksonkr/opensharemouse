@@ -16,8 +16,9 @@ connection can never leave a pointer stuck: the controller simply takes its
 pointer back.
 
 Messages (dicts with "t"):
-  controller -> target : enter{x,y} exit m{x,y} b{b,d} w{x,y} k{k,d}
-  target -> controller : leave{to,x,y}  release
+  controller -> target : enter{x,y,drag?} exit m{x,y} b{b,d} w{x,y} k{k,d}
+  target -> controller : leave{to,x,y,drag?}  release
+  (drag: files being dragged across the edge - an offer, see files.py)
   either way           : screens{rects} layout{layout} clip{text} ping locked{v}
                          files{id,names,count,size,port}  (an offer; see files.py)
 """
@@ -67,7 +68,7 @@ SETTINGS_LIVE = {  # settings the UI may change, applied immediately
     "panic_key": str, "panic_double_press": bool, "auto_restart_on_update": bool,
     "highlight_pointer": bool, "highlight_shake": bool, "highlight_ctrl": bool,
     "highlight_esc": bool, "share_files": bool, "files_max_mb": int, "files_prefetch_mb": int,
-    "keep_awake": bool, "wake_on_lan": bool,
+    "keep_awake": bool, "wake_on_lan": bool, "drag_drop": bool,
 }
 SETTINGS_RESTART = {  # need a restart to take effect
     "name": str, "password": str, "port": int, "discovery": bool, "ui_port": int,
@@ -213,6 +214,12 @@ class Node:
         self._wake_check = 0.0
         self._woken: Dict[str, float] = {}
         self._media_seen: set = set()
+        # dragging files across: buttons physically held here (whatever the mode),
+        # where the left button went down while controlled, the drag arriving here
+        self._phys_buttons: set = set()
+        self._drag_origin: Optional[tuple] = None
+        self._drag_in: Optional[dict] = None
+        self._drag_busy = False
 
         # observers (used by tests / future UI)
         self.on_state_change: Optional[Callable[[Mode], None]] = None
@@ -836,26 +843,33 @@ class Node:
         log.info("Clipboard sent (%s)", _clip_desc(msg))
         self._broadcast(msg)
 
-    def _offer_files(self, paths: List[str]) -> None:
-        """Files were copied here: tell the other computers they can have them."""
-        if not self.conns:
-            return
+    def _make_offer(self, paths: List[str]) -> Optional[dict]:
+        """Get files ready to be fetched by another computer; returns the offer."""
         try:
             entries, total = fx.build_manifest(paths, self.cfg.files_max_mb * 1024 * 1024)
         except (fx.TransferError, OSError) as e:
-            log.info("Copied files not shared: %s", e)
-            return
+            log.info("Files not shared: %s", e)
+            return None
         if not entries:
-            return
+            return None
         oid = fx.new_offer_id()
         with self._lock:
             self._offers[oid] = entries
             while len(self._offers) > 3:
                 self._offers.pop(next(iter(self._offers)))
         names = [rel for rel, _, _ in entries if "/" not in rel]
-        log.info("Offering copied files: %s", fx.describe(names, len(names), total))
-        self._broadcast({"t": "files", "id": oid, "names": names[:20], "count": len(names),
-                         "size": total, "port": self.listen_port})
+        return {"id": oid, "names": names[:20], "count": len(names), "size": total,
+                "port": self.listen_port, "src": self.id}
+
+    def _offer_files(self, paths: List[str]) -> None:
+        """Files were copied here: tell the other computers they can have them."""
+        if not self.conns:
+            return
+        offer = self._make_offer(paths)
+        if offer:
+            log.info("Offering copied files: %s",
+                     fx.describe(offer["names"], offer["count"], offer["size"]))
+            self._broadcast(dict(offer, t="files"))
 
     def _serve_files(self, conn: Connection) -> None:
         """Another computer is fetching files we offered (runs on its own thread)."""
@@ -869,23 +883,93 @@ class Node:
         finally:
             conn.close()
 
+    def _parse_offer(self, pid: str, msg: dict, kind: str) -> Optional[dict]:
+        # fetch from the computer that has the files (it may not be the sender)
+        src = str(msg.get("src") or pid)
+        conn = self.conns.get(src) or self.conns.get(pid)
+        if not conn:
+            return None
+        try:
+            return {"id": str(msg["id"]), "kind": kind, "pid": conn.peer.id,
+                    "from": conn.peer.name, "host": conn.address, "port": int(msg["port"]),
+                    "names": [str(n) for n in msg.get("names", [])],
+                    "count": int(msg.get("count", 0)), "size": int(msg.get("size", 0))}
+        except (KeyError, TypeError, ValueError):
+            return None
+
     def _on_files_offer(self, pid: str, msg: dict) -> None:
         kind = "data" if msg.get("kind") == "data" else "files"
         if not (self.cfg.clipboard if kind == "data" else self.cfg.share_files):
             return
-        conn = self.conns.get(pid)
-        if not conn:
-            return
-        try:
-            offer = {"id": str(msg["id"]), "kind": kind, "pid": pid, "from": conn.peer.name,
-                     "host": conn.address, "port": int(msg["port"]),
-                     "names": [str(n) for n in msg.get("names", [])],
-                     "count": int(msg.get("count", 0)), "size": int(msg.get("size", 0))}
-        except (KeyError, TypeError, ValueError):
+        offer = self._parse_offer(pid, msg, kind)
+        if offer is None:
             return
         self._incoming = offer
         log.info("%s copied %s", offer["from"], _offer_desc(offer))
         self._maybe_fetch(here=False)
+
+    # -- dragging files across the edge ----------------------------------------------
+    def _drag_enabled(self) -> bool:
+        return bool(self.cfg.drag_drop and self.cfg.share_files)
+
+    def _drag_to(self, pid: str, x: float, y: float, side: str, tx: float, ty: float) -> bool:
+        """The pointer pushes against an edge toward `pid` with the left button
+        held (hook thread).  If it's a file drag, take it across."""
+        if self._drag_busy:
+            return True
+        files = self.backend.drag_files(x, y)
+        if not files:
+            return False            # not a file drag (or not known yet): let the OS see it
+        self._drag_busy = True
+        threading.Thread(target=self._drag_out, args=(pid, x, y, side, tx, ty, files),
+                         daemon=True, name="osm-drag").start()
+        return True
+
+    def _drag_out(self, pid, x, y, side, tx, ty, files) -> None:
+        offer = self._make_offer(files)
+        if not offer:
+            return                  # stays busy until the button is let go
+        log.info("Dragging %s to %s", fx.describe(offer["names"], offer["count"], offer["size"]),
+                 self.machine_meta.get(pid, {}).get("name", pid))
+        self.backend.cancel_drag(None)
+        with self._lock:
+            if self.mode != Mode.LOCAL or pid not in self.conns:
+                return
+            self._buttons_down.discard("left")       # it's held over there now
+            self._switch_to(pid, x, y, side, tx, ty, drag=offer)
+        self._drag_busy = False
+
+    def _drag_arrived(self, pid: str, drag: dict) -> None:
+        """Files are being dragged onto this computer: fetch them, then carry on
+        the drag here (if the button is still held by then)."""
+        if not self._drag_enabled():
+            return
+        offer = self._parse_offer(pid, drag, "files")
+        if offer is None:
+            return
+        offer["drag"] = True
+        self._drag_in = offer
+        self._incoming = offer
+        log.info("%s is dragging %s here", offer["from"], _offer_desc(offer))
+        self._maybe_fetch(here=True)
+
+    def _finish_drag(self, offer: dict, paths: List[str], what: str) -> None:
+        with self._lock:
+            held = ((self.mode == Mode.CONTROLLED and "left" in self._injected_buttons)
+                    or (self.mode == Mode.LOCAL and "left" in self._phys_buttons))
+            ok = self._drag_in is offer and not offer.get("released") and held
+            if ok:
+                offer["started"] = True
+            pos = self._vpos if self.mode == Mode.CONTROLLED else None
+        if ok:
+            x, y = pos or self.backend.cursor_pos()
+            log.info("Drop %s wherever you like", what)
+            self.backend.start_drag(paths, x, y)
+        else:
+            log.info("The button was let go before %s arrived: paste them instead", what)
+            if self._drag_in is offer:
+                self._drag_in = None
+            self._clip_in.put(("files", paths, offer["id"]))
 
     def transfer_text(self) -> Optional[str]:
         """A line about the latest file copy, while it is news."""
@@ -959,8 +1043,11 @@ class Node:
                      time.monotonic() - t0)
             self.transfer = {"state": "done", "what": what, "from": offer["from"],
                              "done": offer["size"], "total": offer["size"], "at": time.time()}
-            self._clip_in.put(("files", paths, offer["id"]))
-            fx.cleanup(self.files_dir)
+            fx.cleanup(self.files_dir, keep=fx.KEEP_OFFERS + 1)
+            if offer.get("drag"):
+                self._finish_drag(offer, paths, what)
+            else:
+                self._clip_in.put(("files", paths, offer["id"]))
         except fx.Cancelled:
             log.info("Stopped receiving %s (something newer was copied)", what)
             self.transfer = None
@@ -1027,6 +1114,8 @@ class Node:
         if t == "enter":
             t0 = time.monotonic()
             self._on_enter(pid, float(msg["x"]), float(msg["y"]))
+            if isinstance(msg.get("drag"), dict):
+                self._drag_arrived(pid, msg["drag"])
             self._enter_t = time.monotonic()
             c = self.conns.get(pid)
             log.info("Pointer arrived from %s (placed in %.0f ms)",
@@ -1040,7 +1129,8 @@ class Node:
                     self._set_mode(Mode.LOCAL)
             return
         if t == "leave":
-            self._on_leave(pid, str(msg.get("to", "")), float(msg["x"]), float(msg["y"]))
+            drag = msg.get("drag") if isinstance(msg.get("drag"), dict) else None
+            self._on_leave(pid, str(msg.get("to", "")), float(msg["x"]), float(msg["y"]), drag)
             return
         if t == "release":
             with self._lock:
@@ -1105,7 +1195,9 @@ class Node:
         nx, ny = x0 + dx, y0 + dy
         self._ctrail = (self._ctrail + [(dx, dy)])[-TRAIL:]
         cx, cy = geometry.clamp(self.screens, nx, ny)
-        if (nx, ny) != (cx, cy) and not self._injected_buttons:
+        dragging = (self._injected_buttons == {"left"} and self._drag_in is None
+                    and self._drag_enabled())
+        if (nx, ny) != (cx, cy) and (not self._injected_buttons or dragging):
             # Pushing past one of our edges: is another computer there?
             direction = (sum(d[0] for d in self._ctrail), sum(d[1] for d in self._ctrail))
             for side, beyond in (("left", nx < cx), ("right", nx > cx),
@@ -1115,8 +1207,14 @@ class Node:
                 hit = self.world.find_target(self.id, cx, cy, side, direction, inset=2,
                                              **self.edge_options)
                 if hit and hit[0] != self.id:
+                    if dragging:
+                        if self._drag_out_controlled(hit[0], cx, cy, hit[1], hit[2]):
+                            return
+                        break
                     self._hand_off(hit[0], hit[1], hit[2])
                     return
+                if hit and dragging:
+                    break
                 if hit:                       # jumped / wrapped onto our own displays
                     self._ctrail = []
                     cx, cy = hit[1], hit[2]
@@ -1124,7 +1222,22 @@ class Node:
         self._vpos = (cx, cy)
         self.backend.inject_move(cx, cy, dx, dy)
 
-    def _hand_off(self, to: str, x: float, y: float) -> None:
+    def _drag_out_controlled(self, to: str, cx: float, cy: float, tx: float, ty: float) -> bool:
+        """Files dragged here (by the controller's mouse) leave across our edge."""
+        files = self.backend.drag_files(cx, cy)
+        if not files:
+            return False
+        offer = self._make_offer(files)
+        if not offer:
+            return False
+        log.info("Dragging %s to %s", fx.describe(offer["names"], offer["count"], offer["size"]),
+                 self.machine_meta.get(to, {}).get("name", to))
+        self._injected_buttons.discard("left")
+        self.backend.cancel_drag(self._drag_origin)     # drop back where it started: no-op
+        self._hand_off(to, tx, ty, drag=offer)
+        return True
+
+    def _hand_off(self, to: str, x: float, y: float, drag: Optional[dict] = None) -> None:
         """The pointer leaves us for machine `to` (the controller or another)."""
         with self._lock:
             if self.mode != Mode.CONTROLLED:
@@ -1134,7 +1247,10 @@ class Node:
             self.controller = None
             self._set_mode(Mode.LOCAL)
         if pid:
-            self._send(pid, {"t": "leave", "to": to, "x": x, "y": y})
+            msg = {"t": "leave", "to": to, "x": x, "y": y}
+            if drag:
+                msg["drag"] = drag
+            self._send(pid, msg)
 
     def _remap_key(self, name: str) -> str:
         """Apply the shared keyboard-shortcut style to keys from another OS
@@ -1190,6 +1306,20 @@ class Node:
         self.backend.inject_key(name, down)
 
     def _apply_button(self, button: str, down: bool) -> None:
+        drag = self._drag_in
+        if button == "left" and drag is not None:
+            if not drag.get("started"):
+                # files are still on their way: hold the press until they're here
+                if down:
+                    self._injected_buttons.add("left")
+                else:
+                    self._injected_buttons.discard("left")
+                    drag["released"] = True
+                return
+            if not down:
+                self._drag_in = None               # this release drops them
+        if button == "left" and down:
+            self._drag_origin = self._vpos
         if down:
             self._injected_buttons.add(button)
         else:
@@ -1208,6 +1338,9 @@ class Node:
             except Exception:
                 log.exception("releasing button")
         self._injected_buttons.clear()
+        if self._drag_in is not None:
+            self._drag_in["released"] = True
+            self._drag_in = None
         # modifiers last, so e.g. Ctrl isn't released before the key it modifies
         keys = sorted(self._injected_keys, key=lambda k: k in MODIFIERS)
         for k in keys:
@@ -1219,7 +1352,7 @@ class Node:
 
     # -- controller side -------------------------------------------------------
     def _switch_to(self, pid: str, x: float, y: float, side: str,
-                   tx: float, ty: float) -> None:
+                   tx: float, ty: float, drag: Optional[dict] = None) -> None:
         """Hand our pointer to `pid`, landing at its local (tx, ty).
         Called on the hook thread."""
         with self._lock:
@@ -1230,7 +1363,11 @@ class Node:
             self.target = pid
             self._set_mode(Mode.CONTROLLING)
             self.backend.begin_capture()
-        self._send(pid, {"t": "enter", "x": tx, "y": ty})
+        if drag:
+            self._send(pid, {"t": "enter", "x": tx, "y": ty, "drag": drag})
+            self._send(pid, {"t": "b", "b": "left", "d": True})    # still holding it
+        else:
+            self._send(pid, {"t": "enter", "x": tx, "y": ty})
         if self.cfg.hide_cursor:
             self._call_later(lambda: self.backend.set_cursor_hidden(True)
                              if self.mode == Mode.CONTROLLING else None)
@@ -1238,16 +1375,25 @@ class Node:
         log.info("Pointer -> %s (link delay %s)", c.peer.name if c else pid,
                  f"{self._rtt[pid]:.0f} ms" if pid in self._rtt else "unknown")
 
-    def _on_leave(self, pid: str, to: str, x: float, y: float) -> None:
+    def _on_leave(self, pid: str, to: str, x: float, y: float,
+                  drag: Optional[dict] = None) -> None:
         with self._lock:
             if self.mode != Mode.CONTROLLING or self.target != pid:
                 return
             if to == self.id:
                 self._go_home(at=(x, y), notify=False)
+                if drag:
+                    if "left" in self._phys_buttons:
+                        self._buttons_down.add("left")
+                    self._drag_arrived(pid, drag)
             elif to in self.conns:
                 # walk on to a third computer; we stay in control
                 self.target = to
-                self._send(to, {"t": "enter", "x": x, "y": y})
+                if drag:
+                    self._send(to, {"t": "enter", "x": x, "y": y, "drag": drag})
+                    self._send(to, {"t": "b", "b": "left", "d": True})
+                else:
+                    self._send(to, {"t": "enter", "x": x, "y": y})
             else:
                 self._go_home(center=True, notify=False)
 
@@ -1349,7 +1495,8 @@ class Node:
         world = self.world
         opts = self.edge_options
         alone = len(world) < 2 and not (self.cfg.wake_on_lan and len(self.world_all) > 1)
-        if self._buttons_down or (alone and not (opts["wrap_x"] or opts["wrap_y"])):
+        dragging = self._buttons_down == {"left"} and self._drag_enabled() and not alone
+        if (self._buttons_down and not dragging) or (alone and not (opts["wrap_x"] or opts["wrap_y"])):
             return False
         mod = self.cfg.switch_modifier
         if mod and mod not in {generic(k) for k in self._held}:
@@ -1374,6 +1521,10 @@ class Node:
                 continue
             if hit[0] in self._peer_locked:
                 continue      # a lock screen our input can't reach
+            if dragging:
+                if hit[0] == self.id:
+                    return False              # no jumping around mid-drag
+                return self._drag_to(hit[0], x, y, side, hit[1], hit[2])
             if hit[0] == self.id:             # jumped / wrapped onto our own displays
                 self._trail = []
                 self.backend.warp_cursor(hit[1], hit[2])
@@ -1407,6 +1558,17 @@ class Node:
         self._pointer_arrived()
 
     def on_mouse_button(self, button: str, down: bool) -> bool:
+        if down:
+            self._phys_buttons.add(button)
+        else:
+            self._phys_buttons.discard(button)
+            if button == "left":
+                self._drag_busy = False
+                drag = self._drag_in
+                if drag is not None and self.mode == Mode.LOCAL:
+                    if not drag.get("started"):
+                        drag["released"] = True
+                    self._drag_in = None
         if self.mode == Mode.CONTROLLING:
             self._out.put(("send", self.target, {"t": "b", "b": button, "d": down}))
             return True

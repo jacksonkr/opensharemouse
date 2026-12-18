@@ -68,6 +68,22 @@ class Backend:
     def set_cursor_hidden(self, hidden: bool) -> None:
         """Cosmetic: hide/show the local pointer. Called off the hook thread."""
 
+    # -- dragging files to another computer ------------------------------------
+    def drag_files(self, x: float, y: float) -> Optional[list]:
+        """The left button is held and the pointer pushes against an edge at
+        (x, y): if files are being dragged, return their paths.  Called
+        repeatedly while pushing; may need a few calls before it knows."""
+        return None
+
+    def cancel_drag(self, origin: Optional[tuple]) -> None:
+        """The dragged files went to another computer: cancel the drag here
+        and let go of the left button (back at `origin`, if given, where a
+        drop does nothing).  May block for a moment."""
+
+    def start_drag(self, paths: Sequence[str], x: float, y: float) -> None:
+        """Files dragged in from another computer: press the left button at
+        (x, y) and start a real drag of `paths`.  Letting go drops them."""
+
     def user_active(self) -> None:
         """Count as user activity: wake the display, reset the idle timers."""
 
