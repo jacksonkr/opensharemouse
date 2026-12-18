@@ -409,6 +409,11 @@ class DragDrop:
             if msg == WM_LBUTTONDOWN and self._mode == "pad":
                 user32.KillTimer(hwnd, 2)
                 user32.ShowWindow(hwnd, SW_HIDE)
+                if self._done:
+                    try:
+                        self._done("started")
+                    except Exception:
+                        log.exception("drag start")
                 user32.ReleaseCapture()
                 done, self._done = self._done, None
                 self._mode = None

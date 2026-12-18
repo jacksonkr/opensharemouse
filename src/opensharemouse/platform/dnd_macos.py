@@ -25,7 +25,7 @@ from PyObjCTools import AppHelper
 log = logging.getLogger("opensharemouse.dnd")
 
 DRAG_PASTEBOARD = "Apple CFPasteboard drag"     # NSPasteboardNameDrag
-PAD = 48                  # big enough to still be under the pointer when pressed
+PAD = 96                  # big enough to still be under the pointer when pressed
 START_WAIT = 0.8          # give up if the press hasn't reached our panel by then
 _BORDERLESS, _NONACTIVATING = 0, 1 << 7
 _LEVEL = 1000
@@ -87,6 +87,7 @@ class OSMDragView(NSView, protocols=[objc.protocolNamed("NSDraggingSource")]):
         try:
             self.owner._pressed = True
             self.owner._begin_session(self, event)
+            self.owner._notify("started")
         except Exception:
             log.exception("starting the drag")
             self.owner._close()
@@ -169,6 +170,13 @@ class DragStarter:
             item.setDraggingFrame_contents_(NSMakeRect(4 * i, -4 * i, 48, 48), ws.iconForFile_(p))
             items.append(item)
         view.beginDraggingSessionWithItems_event_source_(items, event, view)
+
+    def _notify(self, what) -> None:
+        if self._done:
+            try:
+                self._done(what)
+            except Exception:
+                log.exception("drag start")
 
     def _finished(self, result) -> None:
         done, self._done = self._done, None

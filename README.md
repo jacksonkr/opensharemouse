@@ -26,7 +26,7 @@ ShareMouse.
     with a Mac keyboard on a PC, Cmd is Alt and Option is Win
   - **All Windows**: Ctrl+C everywhere
   - **All macOS**: Cmd+C everywhere
-- Status icon in the Windows tray / macOS Dock: green check when connected, radio waves while
+- Status icon in the Windows tray / macOS menu bar: green check when connected, radio waves while
   connecting; its menu opens the Display Manager, brings the pointer home, restarts or quits
 - **Find the pointer**: shake the mouse, press Ctrl twice or Esc twice, and the pointer gets a
   spotlight for a second while every display on every computer shows an arrow pointing to it
@@ -99,7 +99,7 @@ This saves the password, adds OpenShareMouse to the Start Menu (Windows) or
 console window. `opensharemouse --uninstall` removes the shortcuts again.
 (To run it in a terminal instead: `opensharemouse --password ... --save --ui`.)
 
-The computers find each other on the local network; the tray / Dock icon turns
+The computers find each other on the local network; the tray / menu bar icon turns
 green when they connect. Clicking the icon opens the **Display Manager** in
 your browser (also at `http://127.0.0.1:24852/` while OpenShareMouse runs). Drag a
 computer's group of displays to where it sits on your desk; it's saved the moment you let go.
@@ -171,7 +171,7 @@ backend, so they never touch your real mouse or keyboard.
 - [x] Display Manager with shared layout and settings page
 - [x] Copy/paste files between computers
 - [x] Drag & drop files across screens
-- [x] Tray / Dock status icon, start at login
+- [x] Tray / menu bar status icon, start at login
 - [ ] Signed, standalone Windows and macOS apps
 - [ ] Linux
 

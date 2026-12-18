@@ -702,6 +702,22 @@ def test_drag_that_cannot_start_falls_back_to_paste(file_pair):
     assert b._drag_in is None and "left" not in b._injected_buttons
 
 
+def test_pointer_held_still_until_the_drag_starts(file_pair):
+    a, b, tmp = file_pair
+    src, _ = _make_files(tmp)
+    a.on_mouse_button("left", True)
+    a.backend.drag_paths = [str(src / "photo.bin")]
+    a.on_mouse_move(1919, 540, 0, 0)
+    assert wait_for(lambda: events(b, "start_drag"))
+    before = b._vpos
+    a.on_mouse_move(0, 0, 200, 0)                              # a fast move right then...
+    time.sleep(0.2)
+    assert b._vpos == before                                   # ...doesn't escape the pad
+    b.backend.drag_done("started")                             # the press landed
+    a.on_mouse_move(0, 0, 200, 0)
+    assert wait_for(lambda: b._vpos != before)
+
+
 def test_drag_back_from_the_other_computer(file_pair):
     a, b, tmp = file_pair
     src, _ = _make_files(tmp)

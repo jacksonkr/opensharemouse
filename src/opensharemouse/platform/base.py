@@ -83,7 +83,8 @@ class Backend:
     def start_drag(self, paths: Sequence[str], x: float, y: float, done=None) -> None:
         """Files dragged in from another computer: press the left button at
         (x, y) and start a real drag of `paths`.  Letting go drops them; then
-        done("copy" | "move" | "link" | None) is called (any thread).  Copy
+        done("copy" | "move" | "link" | None) is called (any thread); before
+        that done("started") once the drag is under way, or done("failed").  Copy
         is the default; the OS's usual keys choose move or link."""
 
     def trash(self, paths: Sequence[str]) -> bool:

@@ -58,6 +58,7 @@ PING_INTERVAL = 1.0
 SCREEN_REFRESH = 2.0
 CLIPBOARD_POLL = 0.3
 DOUBLE_PRESS = 0.5       # seconds between the two presses of the panic key
+DRAG_HOLD = 0.4          # longest the pointer is held while a drag starts
 WAKE_GAP = 5.0           # a heartbeat this late means the computer was asleep
 ACTIVITY_EVERY = 15.0    # how often to tell the OS "the user is active" while sharing
 WOL_EVERY = 10.0         # at most one Wake-on-LAN packet per computer this often
@@ -227,6 +228,7 @@ class Node:
         self._drag_origin: Optional[tuple] = None
         self._drag_in: Optional[dict] = None
         self._drag_busy = False
+        self._drag_hold = 0.0       # until then the pointer stays put: a drag is starting
 
         # observers (used by tests / future UI)
         self.on_state_change: Optional[Callable[[Mode], None]] = None
@@ -971,6 +973,8 @@ class Node:
             pos = self._vpos if self.mode == Mode.CONTROLLED else None
         if ok:
             x, y = pos or self.backend.cursor_pos()
+            # hold the pointer still until the press lands on the drag pad
+            self._drag_hold = time.monotonic() + DRAG_HOLD
             log.info("Drop %s wherever you like", what)
             self.backend.start_drag(paths, x, y,
                                     lambda result: self._dropped(offer, paths, result))
@@ -982,7 +986,11 @@ class Node:
 
     def _dropped(self, offer: dict, paths: List[str], result: Optional[str]) -> None:
         """Files dragged in from another computer were dropped here (or the
-        drag couldn't be started: "failed")."""
+        drag couldn't be started: "failed"; "started" comes first, on the press)."""
+        if result in ("started", "failed"):
+            self._drag_hold = 0.0                 # the pointer may move again
+        if result == "started":
+            return
         if result == "failed":
             threading.Thread(target=self._drag_failed, args=(offer, paths), daemon=True,
                              name="osm-drag").start()
@@ -1252,6 +1260,8 @@ class Node:
         log.debug("controlled by %s", conn.peer.name if conn else pid)
 
     def _apply_move(self, dx: float, dy: float) -> None:
+        if self._drag_hold and time.monotonic() < self._drag_hold:
+            return                                # a drag is starting right here
         dx *= self.cfg.mouse_speed
         dy *= self.cfg.mouse_speed
         x0, y0 = self._vpos
@@ -1536,6 +1546,9 @@ class Node:
     # =====================================================================
     def on_mouse_move(self, x: float, y: float, dx: float, dy: float) -> bool:
         mode = self.mode
+        if (mode == Mode.LOCAL and self._drag_hold
+                and time.monotonic() < self._drag_hold):
+            return True                           # a drag is starting right here
         if mode == Mode.CONTROLLING:
             shaken = self._gestures.move(dx, dy)
             self._last_xy = None

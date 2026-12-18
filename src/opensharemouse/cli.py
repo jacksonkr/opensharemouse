@@ -1,4 +1,4 @@
-"""Entry point: runs OpenShareMouse as an app (tray / Dock icon) or from a terminal."""
+"""Entry point: runs OpenShareMouse as an app (tray / menu bar icon) or from a terminal."""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "and launch it")
     p.add_argument("--no-login-start", action="store_true", help="with --install: don't start at login")
     p.add_argument("--uninstall", action="store_true", help="remove what --install added")
-    p.add_argument("--no-tray", action="store_true", help="no tray / Dock icon (console only)")
+    p.add_argument("--no-tray", action="store_true", help="no tray / menu bar icon (console only)")
     p.add_argument("--backend", default="auto", choices=["auto", "windows", "macos", "dummy"],
                    help=argparse.SUPPRESS)
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
@@ -175,7 +175,7 @@ def main(argv: list | None = None) -> int:
         for line in install(path, start_at_login=not args.no_login_start):
             print(line)
         if _existing_instance(ui_url):
-            print("OpenShareMouse is already running; restart it from its tray / Dock menu "
+            print("OpenShareMouse is already running; restart it from its tray / menu bar menu "
                   "to switch to the installed app.")
             return 0
         print("Starting OpenShareMouse…")
