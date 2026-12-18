@@ -212,6 +212,7 @@ class Node:
         self._awake = False            # keeping the computer from idle sleep
         self._wake_check = 0.0
         self._woken: Dict[str, float] = {}
+        self._media_seen: set = set()
 
         # observers (used by tests / future UI)
         self.on_state_change: Optional[Callable[[Mode], None]] = None
@@ -1470,6 +1471,9 @@ class Node:
         if controlling:
             self._out.put(("send", self.target, {"t": "k", "k": name, "d": down}))
             self._active()
+            if down and name.startswith(("volume_", "media_")) and name not in self._media_seen:
+                self._media_seen.add(name)
+                log.info("Forwarding the %s key", name.replace("_", " "))
         return True  # remote key (or a stray release of one): never leak locally
 
     # =====================================================================
