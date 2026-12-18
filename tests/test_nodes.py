@@ -577,3 +577,42 @@ def test_waking_from_sleep_reconnects(pair):
     assert old.closed
     assert wait_for(lambda: b.id in a.conns and a.conns[b.id] is not old
                     and a.id in b.conns, timeout=8)
+
+
+def test_usable_lock_screen_keeps_the_pointer(pair):
+    a, b = pair
+    b.backend.injects_when_locked = True          # like a Mac: you can type the password
+    b.backend.locked = True
+    time.sleep(1.5)
+    assert b.id not in a._peer_locked
+    a.on_mouse_move(1919, 540, 0, 0)
+    assert a.mode == Mode.CONTROLLING
+    assert wait_for(lambda: b.mode == Mode.CONTROLLED)
+    a.on_key("a", True)
+    assert wait_for(lambda: ("key", "a", True) in b.backend.events)
+    time.sleep(1.2)
+    assert b.mode == Mode.CONTROLLED              # not handed back
+
+
+def test_sharing_counts_as_activity_and_keeps_awake(pair):
+    a, b = pair
+    assert wait_for(lambda: ("keep_awake", True) in a.backend.events, timeout=3)
+    a.on_mouse_move(1919, 540, 0, 0)
+    assert wait_for(lambda: ("active",) in b.backend.events)     # display woken on arrival
+    a.on_mouse_move(0, 0, 5, 0)
+    assert wait_for(lambda: ("active",) in a.backend.events)     # controller stays awake
+
+
+def test_pushing_toward_a_sleeping_computer_wakes_it(pair, monkeypatch):
+    a, b = pair
+    sent = []
+    monkeypatch.setattr("opensharemouse.wake.send_magic", lambda mac, ip=None: sent.append(mac))
+    a.machine_meta[b.id]["mac"] = "aa:bb:cc:dd:ee:ff"
+    b.stop()
+    assert wait_for(lambda: b.id not in a.conns)
+    a.on_mouse_move(1919, 540, 0, 0)
+    assert a.mode == Mode.LOCAL
+    assert wait_for(lambda: sent == ["aa:bb:cc:dd:ee:ff"])
+    a.on_mouse_move(1919, 541, 0, 0)            # rate-limited: no second packet
+    time.sleep(0.3)
+    assert sent == ["aa:bb:cc:dd:ee:ff"]

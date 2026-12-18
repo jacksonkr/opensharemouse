@@ -86,6 +86,12 @@ class Config:
     highlight_ctrl: bool = True        # tap Ctrl twice
     highlight_esc: bool = True         # press Esc twice
 
+    # sleep: while connected, keep the computer from sleeping by itself (its
+    # display may turn off; the shared mouse wakes it).  Wake-on-LAN wakes
+    # computers that do sleep when the pointer is pushed toward them.
+    keep_awake: bool = True
+    wake_on_lan: bool = True
+
     # restart by itself when the program files are updated
     auto_restart_on_update: bool = True
 

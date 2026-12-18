@@ -39,6 +39,7 @@ from typing import Callable, Dict, List, Optional
 from . import files as fx
 from . import geometry
 from . import layout as lay
+from . import wake
 from .config import Config
 from .crypto import AuthError, derive_psk, group_tag
 from .discovery import Discovery
@@ -56,6 +57,8 @@ SCREEN_REFRESH = 2.0
 CLIPBOARD_POLL = 0.3
 DOUBLE_PRESS = 0.5       # seconds between the two presses of the panic key
 WAKE_GAP = 5.0           # a heartbeat this late means the computer was asleep
+ACTIVITY_EVERY = 15.0    # how often to tell the OS "the user is active" while sharing
+WOL_EVERY = 10.0         # at most one Wake-on-LAN packet per computer this often
 
 SETTINGS_LIVE = {  # settings the UI may change, applied immediately
     "clipboard": bool, "mouse_speed": float,
@@ -64,6 +67,7 @@ SETTINGS_LIVE = {  # settings the UI may change, applied immediately
     "panic_key": str, "panic_double_press": bool, "auto_restart_on_update": bool,
     "highlight_pointer": bool, "highlight_shake": bool, "highlight_ctrl": bool,
     "highlight_esc": bool, "share_files": bool, "files_max_mb": int, "files_prefetch_mb": int,
+    "keep_awake": bool, "wake_on_lan": bool,
 }
 SETTINGS_RESTART = {  # need a restart to take effect
     "name": str, "password": str, "port": int, "discovery": bool, "ui_port": int,
@@ -154,12 +158,14 @@ class Node:
             if mid != self.id and isinstance(info, dict):
                 self.machine_screens[mid] = _rects(info.get("screens"))
                 self.machine_meta[mid] = {"name": str(info.get("name", "?")),
-                                          "os": str(info.get("os", ""))}
+                                          "os": str(info.get("os", "")),
+                                          "mac": info.get("mac"), "ip": info.get("ip")}
         self.machine_screens[self.id] = self.screens
         self.machine_meta[self.id] = {"name": cfg.name, "os": self.os_name}
         if not lay.is_valid(cfg.layout):
             cfg.layout = lay.empty_layout()
-        self.world = lay.World({}, {})
+        self.world = lay.World({}, {})        # machines online now
+        self.world_all = lay.World({}, {})    # ...and the ones asleep or away
 
         # outgoing work: ("send", peer_id, msg) | ("call", fn)
         self._out: "queue.SimpleQueue[tuple]" = queue.SimpleQueue()
@@ -201,7 +207,11 @@ class Node:
         self.restart_pending = False   # a saved setting only takes effect after a restart
         self._last_xy: Optional[tuple] = None
         self.locked = False            # this computer's screen is locked
-        self._peer_locked: set = set() # ...and which others are
+        self._peer_locked: set = set() # others whose lock screen can't be used remotely
+        self._last_active = 0.0        # last "user is active" sent to the OS
+        self._awake = False            # keeping the computer from idle sleep
+        self._wake_check = 0.0
+        self._woken: Dict[str, float] = {}
 
         # observers (used by tests / future UI)
         self.on_state_change: Optional[Callable[[Mode], None]] = None
@@ -395,13 +405,17 @@ class Node:
             else:
                 self.conns[pid] = conn
                 log.info("Connected to %s (%s) at %s", conn.peer.name, conn.peer.os, conn.address)
-            self.machine_meta[pid] = {"name": conn.peer.name, "os": conn.peer.os}
+            meta = self.machine_meta.setdefault(pid, {})
+            meta.update(name=conn.peer.name, os=conn.peer.os)
             self._rebuild_world()
         threading.Thread(target=self._recv_loop, args=(conn,), daemon=True, name="osm-recv").start()
+        threading.Thread(target=self._learn_mac, args=(pid, conn), daemon=True,
+                         name="osm-arp").start()
         self._send(pid, {"t": "screens", "rects": [list(r) for r in self.screens]})
         self._send(pid, {"t": "layout", "layout": self.cfg.layout})
         if self.locked:
-            self._send(pid, {"t": "locked", "v": True})
+            self._send(pid, {"t": "locked", "v": True,
+                             "usable": self.backend.injects_when_locked})
 
     def _recv_loop(self, conn: Connection) -> None:
         reason = "closed"
@@ -458,6 +472,8 @@ class Node:
         online = {self.id} | set(self.conns)
         machines = {m: s for m, s in self.machine_screens.items() if m in online and s}
         self.world = lay.World(machines, self.cfg.layout["pos"])
+        everyone = {m: s for m, s in self.machine_screens.items() if s}
+        self.world_all = lay.World(everyone, self.cfg.layout["pos"])
 
     def _ensure_placed(self, broadcast: bool = True) -> None:
         """Give newly seen machines a default spot. Caller holds the lock."""
@@ -480,6 +496,8 @@ class Node:
         self.cfg.machines = {
             mid: {"name": self.machine_meta.get(mid, {}).get("name", "?"),
                   "os": self.machine_meta.get(mid, {}).get("os", ""),
+                  "mac": self.machine_meta.get(mid, {}).get("mac"),
+                  "ip": self.machine_meta.get(mid, {}).get("ip"),
                   "screens": [list(r) for r in s]}
             for mid, s in self.machine_screens.items() if mid != self.id
         }
@@ -594,6 +612,7 @@ class Node:
                 self._on_wake(now_wall - last_beat)
             last_beat = now_wall
             self._check_locked()
+            self._update_keep_awake()
             for pid in list(self.conns):
                 self._send(pid, {"t": "ping", "ts": time.monotonic()})
             try:
@@ -633,16 +652,88 @@ class Node:
         if locked == self.locked:
             return
         self.locked = locked
+        usable = self.backend.injects_when_locked
         log.info("Screen %s", "locked" if locked else "unlocked")
-        self._broadcast({"t": "locked", "v": locked})
+        self._broadcast({"t": "locked", "v": locked, "usable": usable})
         if not locked:
             return
-        # Never leave the pointer on (or driven from) a locked screen.
         with self._lock:
             if self.mode == Mode.CONTROLLING:
+                # our own keyboard and mouse now belong to our lock screen
                 self._go_home(center=False, notify=True)
                 return
-        self._take_back()
+        if not usable:
+            self._take_back()   # input can't reach this lock screen: hand the pointer back
+
+    def _update_keep_awake(self) -> None:
+        """While connected, don't let the computer fall asleep by itself (the
+        display may still turn off; the shared mouse turns it back on)."""
+        want = bool(self.cfg.keep_awake and self.conns)
+        if want == self._awake:
+            return
+        try:
+            self.backend.keep_awake(want)
+            self._awake = want
+            log.info("%s idle sleep while connected", "Preventing" if want else "Allowing")
+        except Exception:
+            log.exception("changing sleep settings")
+
+    def _active(self, force: bool = False) -> None:
+        """Input is being shared: tell the OS the user is active, so this
+        computer's display wakes up / doesn't sleep or lock meanwhile."""
+        now = time.monotonic()
+        if force or now - self._last_active >= ACTIVITY_EVERY:
+            self._last_active = now
+            self._call_later(self._declare_active)
+
+    def _declare_active(self) -> None:
+        try:
+            self.backend.user_active()
+        except Exception:
+            log.exception("waking the display")
+
+    # -- Wake-on-LAN ----------------------------------------------------------------
+    def _learn_mac(self, pid: str, conn: Connection) -> None:
+        try:
+            ip = conn.sock.getpeername()[0]
+        except OSError:
+            return
+        mac = wake.mac_for_ip(ip)
+        with self._lock:
+            meta = self.machine_meta.setdefault(pid, {})
+            if mac and (meta.get("mac"), meta.get("ip")) != (mac, ip):
+                meta.update(mac=mac, ip=ip)
+                log.debug("%s has network address %s", meta.get("name"), mac)
+                self._persist()
+
+    def _wake_toward(self, x: float, y: float, side: str, direction, opts: dict) -> None:
+        """The pointer pushes against an edge with nothing online beyond it:
+        if a sleeping computer sits there in the layout, wake it up."""
+        now = time.monotonic()
+        if not self.cfg.wake_on_lan or now - self._wake_check < 1.0:
+            return
+        self._wake_check = now
+        world = self.world_all
+        if self.id not in world.machines:
+            return
+        hit = world.find_target(self.id, x, y, side, direction, inset=1, **opts)
+        if hit and hit[0] != self.id and hit[0] not in self.conns:
+            mid = hit[0]
+            if now - self._woken.get(mid, -WOL_EVERY) >= WOL_EVERY:
+                self._woken[mid] = now
+                self._call_later(lambda: self._wake(mid))
+
+    def _wake(self, mid: str) -> None:
+        meta = self.machine_meta.get(mid, {})
+        if not meta.get("mac"):
+            log.info("%s is asleep or away (its network address is unknown, can't wake it)",
+                     meta.get("name", mid))
+            return
+        log.info("Waking %s (Wake-on-LAN to %s)", meta.get("name", mid), meta["mac"])
+        try:
+            wake.send_magic(meta["mac"], meta.get("ip"))
+        except (OSError, ValueError) as e:
+            log.warning("Wake-on-LAN failed: %s", e)
 
     # =====================================================================
     # clipboard
@@ -913,6 +1004,7 @@ class Node:
                     if gap > 150:
                         log.warning("First movement arrived %.0f ms after the pointer did", gap)
                 t0 = time.monotonic()
+                self._active()
                 self._apply_move(float(msg["x"]), float(msg["y"]))
                 took = (time.monotonic() - t0) * 1000
                 if took > 50:
@@ -920,6 +1012,7 @@ class Node:
             return
         if t == "k":
             if self.mode == Mode.CONTROLLED and self.controller == pid:
+                self._active()
                 self._apply_key(str(msg["k"]), bool(msg["d"]))
             return
         if t == "b":
@@ -972,7 +1065,7 @@ class Node:
             self._on_peer_screens(pid, _rects(msg.get("rects")))
             return
         if t == "locked":
-            if msg.get("v"):
+            if msg.get("v") and not msg.get("usable"):
                 self._peer_locked.add(pid)
             else:
                 self._peer_locked.discard(pid)
@@ -1000,6 +1093,7 @@ class Node:
             self._vpos = (x, y)
             self._set_mode(Mode.CONTROLLED)
         self.backend.inject_move(x, y, 0, 0)
+        self._active(force=True)     # wake the display if it was off
         self._pointer_arrived()
         log.debug("controlled by %s", conn.peer.name if conn else pid)
 
@@ -1242,6 +1336,7 @@ class Node:
         if mode == Mode.CONTROLLING:
             if dx or dy:
                 self._out.put(("send", self.target, {"t": "m", "x": dx, "y": dy}))
+            self._active()
             return True
         if mode == Mode.CONTROLLED:
             vx, vy = self._vpos
@@ -1252,7 +1347,8 @@ class Node:
         self._trail = (self._trail + [raw])[-TRAIL:]
         world = self.world
         opts = self.edge_options
-        if self._buttons_down or (len(world) < 2 and not (opts["wrap_x"] or opts["wrap_y"])):
+        alone = len(world) < 2 and not (self.cfg.wake_on_lan and len(self.world_all) > 1)
+        if self._buttons_down or (alone and not (opts["wrap_x"] or opts["wrap_y"])):
             return False
         mod = self.cfg.switch_modifier
         if mod and mod not in {generic(k) for k in self._held}:
@@ -1272,8 +1368,11 @@ class Node:
             if not geometry.at_edge(screens, x, y, side) or self._in_corner(x, y, side):
                 continue
             hit = world.find_target(self.id, x, y, side, direction, inset=1, **opts)
-            if not hit or hit[0] in self._peer_locked:
-                continue      # nothing there, or a locked screen
+            if not hit:
+                self._wake_toward(x, y, side, direction, opts)
+                continue
+            if hit[0] in self._peer_locked:
+                continue      # a lock screen our input can't reach
             if hit[0] == self.id:             # jumped / wrapped onto our own displays
                 self._trail = []
                 self.backend.warp_cursor(hit[1], hit[2])
@@ -1370,6 +1469,7 @@ class Node:
             return False
         if controlling:
             self._out.put(("send", self.target, {"t": "k", "k": name, "d": down}))
+            self._active()
         return True  # remote key (or a stray release of one): never leak locally
 
     # =====================================================================

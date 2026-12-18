@@ -225,6 +225,16 @@
       </div>
 
       <div class="pane" id="pane-misc">
+        <fieldset><legend>Sleep</legend>
+          <div class="row"><input type="checkbox" id="s_keep_awake" data-key="keep_awake">
+            <label for="s_keep_awake">Keep this computer awake while connected (the display can
+              still turn off; moving the shared mouse onto it turns it back on)</label></div>
+          <div class="row"><input type="checkbox" id="s_wake_on_lan" data-key="wake_on_lan">
+            <label for="s_wake_on_lan">Wake a sleeping computer when the pointer is pushed
+              toward it (Wake-on-LAN)</label></div>
+          <div class="note">Wake-on-LAN must be allowed on the sleeping computer: "Wake for network
+            access" on a Mac, "Wake on Magic Packet" for the network adapter on Windows.</div>
+        </fieldset>
         <div class="field"><div>Panic key (bring the pointer back to this computer):</div>
           <div class="row"><select id="s_panic">
               <option value="escape">Esc</option><option value="f12">F12</option>

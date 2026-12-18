@@ -27,6 +27,8 @@ class InputHandler(Protocol):
 
 class Backend:
     os_name = "unknown"
+    # can input we inject reach this computer's lock screen (to type the password)?
+    injects_when_locked = False
 
     # -- lifecycle ---------------------------------------------------------
     def start(self, handler: InputHandler) -> None:
@@ -65,6 +67,13 @@ class Backend:
 
     def set_cursor_hidden(self, hidden: bool) -> None:
         """Cosmetic: hide/show the local pointer. Called off the hook thread."""
+
+    def user_active(self) -> None:
+        """Count as user activity: wake the display, reset the idle timers."""
+
+    def keep_awake(self, on: bool) -> None:
+        """Prevent (or allow again) idle system sleep. The display may still sleep.
+        Always called from the same thread."""
 
     def screen_locked(self) -> bool:
         """Is this computer showing its lock / login screen?  (Polled each second.)"""

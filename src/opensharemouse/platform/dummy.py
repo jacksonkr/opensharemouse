@@ -44,6 +44,12 @@ class DummyBackend(Backend):
     def stop(self) -> None:
         pass
 
+    def user_active(self) -> None:
+        self._record("active")
+
+    def keep_awake(self, on) -> None:
+        self._record("keep_awake", on)
+
     def screen_locked(self) -> bool:
         return self.locked
 

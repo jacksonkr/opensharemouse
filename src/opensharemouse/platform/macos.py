@@ -112,8 +112,25 @@ def _permissions_ok(prompt: bool) -> bool:
     return ax and listen
 
 
+_iokit: dict = {}
+
+
+def _iokit_fn(name: str):
+    """IOKit power-management functions, loaded through pyobjc."""
+    if not _iokit:
+        from Foundation import NSBundle
+        bundle = NSBundle.bundleWithIdentifier_("com.apple.framework.IOKit")
+        objc.loadBundleFunctions(bundle, _iokit, [
+            ("IOPMAssertionCreateWithName", b"i@I@o^I"),
+            ("IOPMAssertionRelease", b"iI"),
+            ("IOPMAssertionDeclareUserActivity", b"i@io^I"),
+        ])
+    return _iokit[name]
+
+
 class MacBackend(Backend):
     os_name = "macos"
+    injects_when_locked = True   # posted events reach the lock screen's password field
 
     def __init__(self) -> None:
         self.handler: Optional[InputHandler] = None
@@ -194,6 +211,24 @@ class MacBackend(Backend):
         Quartz.CGEventTapEnable(tap, True)
         self._ready.set()
         Quartz.CFRunLoopRun()
+
+    def user_active(self) -> None:
+        # kIOPMUserActiveLocal: like touching the trackpad - wakes the display
+        ret, _ = _iokit_fn("IOPMAssertionDeclareUserActivity")(
+            "OpenShareMouse: shared keyboard and mouse in use", 0, None)
+        if ret != 0:
+            log.debug("IOPMAssertionDeclareUserActivity failed: %#x", ret)
+
+    def keep_awake(self, on: bool) -> None:
+        if on and not getattr(self, "_sleep_assertion", None):
+            ret, aid = _iokit_fn("IOPMAssertionCreateWithName")(
+                "PreventUserIdleSystemSleep", 255, "OpenShareMouse: connected to other computers",
+                None)
+            if ret == 0:
+                self._sleep_assertion = aid
+        elif not on and getattr(self, "_sleep_assertion", None):
+            _iokit_fn("IOPMAssertionRelease")(self._sleep_assertion)
+            self._sleep_assertion = None
 
     def screen_locked(self) -> bool:
         with objc.autorelease_pool():

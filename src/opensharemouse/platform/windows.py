@@ -160,6 +160,8 @@ shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 _sig(shell32.DragQueryFileW, [wt.HANDLE, wt.UINT, wt.LPWSTR, wt.UINT], wt.UINT)
 _sig(user32.RegisterClipboardFormatW, [wt.LPCWSTR], wt.UINT)
 _sig(kernel32.GlobalSize, [wt.HGLOBAL], ctypes.c_size_t)
+_sig(kernel32.SetThreadExecutionState, [wt.DWORD], wt.DWORD)
+ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x1, 0x2
 _sig(user32.OpenInputDesktop, [wt.DWORD, wt.BOOL, wt.DWORD], wt.HANDLE)
 _sig(user32.CloseDesktop, [wt.HANDLE])
 _sig(user32.GetUserObjectInformationW, [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD,
@@ -274,6 +276,12 @@ class WindowsBackend(Backend):
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
         self._remove_hooks()
+
+    def user_active(self) -> None:
+        kernel32.SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+
+    def keep_awake(self, on: bool) -> None:
+        kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
 
     def screen_locked(self) -> bool:
         # While locked (or at Ctrl+Alt+Del / UAC) input goes to another desktop,
