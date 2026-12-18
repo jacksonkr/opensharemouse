@@ -674,7 +674,7 @@ class Node:
         try:
             self.backend.keep_awake(want)
             self._awake = want
-            log.info("%s idle sleep while connected", "Preventing" if want else "Allowing")
+            log.info("Idle sleep %s", "prevented while connected" if want else "allowed again")
         except Exception:
             log.exception("changing sleep settings")
 

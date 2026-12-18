@@ -35,6 +35,9 @@ ShareMouse.
   it around left/right and top/bottom (off by default)
 - Clipboard shared automatically: text, formatting (HTML/RTF) and images
 - Copy files and folders in Explorer or Finder, paste them on the other computer
+- Sleep and lock screens: the shared mouse wakes a computer's display, connected computers
+  don't fall asleep by themselves, Wake-on-LAN wakes ones that did, and you can type a Mac's
+  lock-screen password with the shared keyboard
 - Automatic discovery on the local network, or fixed IP addresses
 - Every computer can control every other: just use whichever mouse is at hand
 - Encrypted link (AES-256-GCM, key derived from a shared password)
