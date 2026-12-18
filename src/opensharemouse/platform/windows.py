@@ -162,10 +162,11 @@ _sig(user32.RegisterClipboardFormatW, [wt.LPCWSTR], wt.UINT)
 _sig(kernel32.GlobalSize, [wt.HGLOBAL], ctypes.c_size_t)
 _sig(kernel32.SetThreadExecutionState, [wt.DWORD], wt.DWORD)
 ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x1, 0x2
-_sig(user32.OpenInputDesktop, [wt.DWORD, wt.BOOL, wt.DWORD], wt.HANDLE)
-_sig(user32.CloseDesktop, [wt.HANDLE])
-_sig(user32.GetUserObjectInformationW, [wt.HANDLE, ctypes.c_int, ctypes.c_void_p, wt.DWORD,
-                                        ctypes.POINTER(wt.DWORD)])
+wtsapi32 = ctypes.WinDLL("wtsapi32", use_last_error=True)
+_sig(wtsapi32.WTSQuerySessionInformationW, [wt.HANDLE, wt.DWORD, ctypes.c_int,
+                                            ctypes.POINTER(ctypes.c_void_p),
+                                            ctypes.POINTER(wt.DWORD)])
+_sig(wtsapi32.WTSFreeMemory, [ctypes.c_void_p], None)
 
 
 def _make_dpi_aware() -> None:
@@ -279,25 +280,31 @@ class WindowsBackend(Backend):
 
     def user_active(self) -> None:
         kernel32.SetThreadExecutionState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+        # A zero-distance mouse nudge resets the idle timer that the screen saver
+        # and "lock after N minutes" use (SetThreadExecutionState doesn't).
+        # Our own hook ignores it (INJECT_MAGIC), and the pointer doesn't move.
+        self._send(self._mouse_input(MOUSEEVENTF_MOVE, 0, 0))
 
     def keep_awake(self, on: bool) -> None:
         kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
 
     def screen_locked(self) -> bool:
-        # While locked (or at Ctrl+Alt+Del / UAC) input goes to another desktop,
-        # which a normal program may not open.
-        hdesk = user32.OpenInputDesktop(0, False, 0x0100)   # DESKTOP_SWITCHDESKTOP
-        if not hdesk:
-            return True
+        """The session is really locked (not just a screen saver, a UAC prompt
+        or Ctrl+Alt+Del, which come and go)."""
+        buf = ctypes.c_void_p()
+        size = wt.DWORD()
+        # WTSSessionInfoEx (25) for this session
+        if not wtsapi32.WTSQuerySessionInformationW(None, 0xFFFFFFFF, 25, ctypes.byref(buf),
+                                                    ctypes.byref(size)):
+            return False
         try:
-            buf = ctypes.create_unicode_buffer(64)
-            needed = wt.DWORD()
-            if not user32.GetUserObjectInformationW(hdesk, 2, buf, ctypes.sizeof(buf),
-                                                    ctypes.byref(needed)):   # UOI_NAME
+            if size.value < 20:
                 return False
-            return buf.value.lower() != "default"
+            # WTSINFOEXW: Level, then (8-byte aligned) SessionId, SessionState, SessionFlags
+            flags = ctypes.c_long.from_address(buf.value + 16).value
+            return flags == 0          # WTS_SESSIONSTATE_LOCK
         finally:
-            user32.CloseDesktop(hdesk)
+            wtsapi32.WTSFreeMemory(buf)
 
     def health_check(self) -> None:
         """Windows silently drops low-level hooks that respond too slowly.

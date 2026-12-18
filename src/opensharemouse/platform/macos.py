@@ -112,6 +112,10 @@ def _permissions_ok(prompt: bool) -> bool:
     return ax and listen
 
 
+# NX_KEYTYPE_* codes for the media keys
+_MEDIA_KEYS = {"volume_up": 0, "volume_down": 1, "volume_mute": 7, "media_play_pause": 16,
+               "media_next": 17, "media_prev": 18}
+
 _iokit: dict = {}
 
 
@@ -440,7 +444,21 @@ class MacBackend(Backend):
         ev = Quartz.CGEventCreateScrollWheelEvent(self._src, Quartz.kCGScrollEventUnitPixel, 2, wy, wx)
         self._post(ev)
 
+    def _post_media(self, key: int, down: bool) -> None:
+        """Volume and media keys are "system defined" events on macOS, not key
+        presses (this is what the keys on a Mac keyboard send)."""
+        flags = 0xA00 if down else 0xB00
+        with objc.autorelease_pool():
+            ev = NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(  # noqa: E501
+                14, (0, 0), flags, 0, 0, None, 8, (key << 16) | flags, -1)
+            cg = ev.CGEvent()
+            Quartz.CGEventSetIntegerValueField(cg, F_SOURCE_USER_DATA, INJECT_MAGIC)
+            Quartz.CGEventPost(Quartz.kCGHIDEventTap, cg)
+
     def inject_key(self, name, down) -> None:
+        if name in _MEDIA_KEYS:
+            self._post_media(_MEDIA_KEYS[name], down)
+            return
         code = NAME_TO_MAC.get(name)
         if code is None:
             return
