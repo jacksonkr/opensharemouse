@@ -72,7 +72,6 @@ NUM_BUTTON = {v: k for k, v in BUTTON_NUM.items()}
 # scroll conversion (Windows wheel units: 120 per notch)
 WIN_UNITS_PER_LINE = 120.0     # one mac wheel "line" ~ one PC wheel notch
 WIN_UNITS_PER_PIXEL = 2.5      # trackpad pixels
-PIXELS_PER_WIN_UNIT = 0.4      # injected: one notch = 48 px
 
 
 def _check_accessibility(prompt: bool) -> bool:
@@ -476,14 +475,17 @@ class MacBackend(Backend):
         self._post(ev)
 
     def inject_wheel(self, dx, dy) -> None:
-        self._wheel_rem[0] += -dx * PIXELS_PER_WIN_UNIT  # mac: positive = left
-        self._wheel_rem[1] += dy * PIXELS_PER_WIN_UNIT
+        # Sent as whole lines, like a Mac mouse wheel, so macOS applies its own
+        # scrolling speed and acceleration (System Settings > Mouse).  One PC
+        # wheel notch (120 units) is one line; finer wheels add up to lines.
+        self._wheel_rem[0] += -dx / WIN_UNITS_PER_LINE    # mac: positive = left
+        self._wheel_rem[1] += dy / WIN_UNITS_PER_LINE
         wx, wy = int(self._wheel_rem[0]), int(self._wheel_rem[1])
         if not wx and not wy:
             return
         self._wheel_rem[0] -= wx
         self._wheel_rem[1] -= wy
-        ev = Quartz.CGEventCreateScrollWheelEvent(self._src, Quartz.kCGScrollEventUnitPixel, 2, wy, wx)
+        ev = Quartz.CGEventCreateScrollWheelEvent(self._src, Quartz.kCGScrollEventUnitLine, 2, wy, wx)
         self._post(ev)
 
     def _post_media(self, key: int, down: bool) -> None:

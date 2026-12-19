@@ -284,3 +284,36 @@ def test_dib_unsupported_is_none():
     from opensharemouse.imaging import dib_to_png
     assert dib_to_png(_dib(2, 1, 8, [bytes(2)])) is None
     assert dib_to_png(b"short") is None
+
+
+def test_first_run_setup_page():
+    import json as _json
+    import urllib.error
+    import urllib.request
+    from opensharemouse.setup_page import SetupServer
+    got = []
+    s = SetupServer(0, 'My "PC"', False, lambda n, p: got.append((n, p)), "http://127.0.0.1:1/")
+    assert s.start()
+    port = s._httpd.server_address[1]
+    base = f"http://127.0.0.1:{port}"
+    try:
+        page = urllib.request.urlopen(base + "/").read().decode()
+        assert s.token in page and "My &quot;PC&quot;" in page
+
+        def post(body, token):
+            req = urllib.request.Request(base + "/api/setup", data=_json.dumps(body).encode(),
+                                         headers={"X-OSM-Token": token,
+                                                  "Content-Type": "application/json"})
+            try:
+                return urllib.request.urlopen(req).status
+            except urllib.error.HTTPError as e:
+                return e.code
+
+        assert post({"name": "x", "password": "longenough"}, "wrong") == 403
+        assert post({"name": "x", "password": "short"}, s.token) == 400
+        assert not got and not s.done.is_set()
+        assert post({"name": "Desk PC", "password": "longenough"}, s.token) == 200
+        assert got == [("Desk PC", "longenough")] and s.done.is_set()
+        assert post({"name": "again", "password": "longenough"}, s.token) == 404   # once only
+    finally:
+        s.stop()

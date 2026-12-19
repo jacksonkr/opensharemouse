@@ -77,6 +77,10 @@ def _setup_logging(verbose: bool, log_file: Path) -> None:
         pass
 
 
+# a packaged app (PyInstaller / py2app / MSIX): the store or installer updates it
+FROZEN = bool(getattr(sys, "frozen", False))
+
+
 def _code_signature() -> tuple:
     pkg = Path(__file__).resolve().parent
     out = []
@@ -91,7 +95,10 @@ def _code_signature() -> tuple:
 
 def _relaunch_args(args: argparse.Namespace, path: Path) -> list:
     """Settings live in the config file, so a restart only needs to know where it is."""
-    out = [sys.executable, "-m", "opensharemouse", "--config", str(path)]
+    if FROZEN:
+        out = [sys.executable, "--config", str(path)]
+    else:
+        out = [sys.executable, "-m", "opensharemouse", "--config", str(path)]
     if args.verbose:
         out.append("-v")
     if args.no_tray:
@@ -120,6 +127,37 @@ def _existing_instance(url: str) -> bool:
             return r.status == 200
     except OSError:
         return False
+
+
+def _setup_in_browser(cfg) -> bool:
+    """First run without a terminal: ask for the name and password on a local
+    web page.  Returns False if it couldn't be shown or was abandoned."""
+    from .setup_page import SetupServer
+    port = cfg.ui_port or cfg.port + 2
+
+    def done(name: str, password: str) -> None:
+        if name:
+            cfg.name = name
+        cfg.password = password
+
+    setup = SetupServer(port, cfg.name, sys.platform == "darwin", done,
+                        next_url=f"http://127.0.0.1:{port}/")
+    if not setup.start():
+        from .shell import notify_user
+        notify_user("OpenShareMouse can't start",
+                    f"Port {port} is in use, so its setup page can't be shown.")
+        return False
+    log.info("First run: set up at %s", setup.url)
+    webbrowser.open(setup.url)
+    try:
+        while not setup.done.wait(0.5):
+            pass
+    except KeyboardInterrupt:
+        setup.stop()
+        return False
+    setup.stop()
+    log.info("Set up as %s", cfg.name)
+    return True
 
 
 def main(argv: list | None = None) -> int:
@@ -162,10 +200,10 @@ def main(argv: list | None = None) -> int:
             cfg.password = pw
             args.save = True
         else:
-            from .shell import notify_user
-            notify_user("OpenShareMouse needs a password",
-                        "Run once from a terminal:  opensharemouse --password ... --install")
-            return 2
+            # no terminal (opened from Finder / the Start Menu): set up in the browser
+            if not _setup_in_browser(cfg):
+                return 2
+            args.save = True
 
     if args.save or created or args.install:
         cfgmod.save(cfg, path)
@@ -256,7 +294,8 @@ def main(argv: list | None = None) -> int:
                 return
             sig = now
 
-    threading.Thread(target=watch_updates, daemon=True, name="osm-update").start()
+    if not FROZEN:      # running from source: pick up edits / git pulls
+        threading.Thread(target=watch_updates, daemon=True, name="osm-update").start()
 
     def status() -> tuple:
         names = [c.peer.name for c in list(node.conns.values())]
