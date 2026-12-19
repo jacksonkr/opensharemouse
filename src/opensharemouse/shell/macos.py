@@ -20,7 +20,9 @@ from .base import Shell
 log = logging.getLogger("opensharemouse.menubar")
 
 NSVariableStatusItemLength = -1
-ICON_PT = 18                      # menu bar icon size, in points
+ICON_PT = 16                      # menu bar icon size, in points
+ITEM_PT = 22                      # its slot: narrow, so it still fits beside a notch
+NSImageOnly, NSImageLeft = 1, 2
 
 NSTerminateCancel = 0
 
@@ -131,6 +133,9 @@ class MacShell(Shell):
         badge = extra.rsplit(" ", 1)[-1] if extra.startswith("Receiving") else ""
         if badge != getattr(self, "_badge", ""):
             self._badge = badge
+            # widen only while a percentage is showing
+            self._bar_item.setLength_(NSVariableStatusItemLength if badge else ITEM_PT)
+            button.setImagePosition_(NSImageLeft if badge else NSImageOnly)
             button.setTitle_(f" {badge}" if badge else "")
         if tip != getattr(self, "_tip", None):
             self._tip = tip
@@ -161,14 +166,13 @@ class MacShell(Shell):
         delegate.done = done
         delegate.menu = self._make_menu(delegate)
         app.setDelegate_(delegate)
-        self._bar_item = NSStatusBar.systemStatusBar().statusItemWithLength_(
-            NSVariableStatusItemLength)
+        self._bar_item = NSStatusBar.systemStatusBar().statusItemWithLength_(ITEM_PT)
         self._bar_item.setMenu_(delegate.menu)
         self._bar_item.setAutosaveName_("OpenShareMouse")
         self._bar_item.setVisible_(True)
         btn = self._bar_item.button()
         if btn is not None:
-            btn.setImagePosition_(2)          # NSImageLeft: icon, then any percentage
+            btn.setImagePosition_(NSImageOnly)
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
             3.0, delegate, "where:", None, False)
         self._delegate = delegate  # keep alive
