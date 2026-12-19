@@ -820,6 +820,8 @@ def test_drag_carried_back_to_where_it_came_from(file_pair):
     assert any(e[0] == "cancel_drag" for e in b.backend.events)   # B's drag ended
     assert wait_for(lambda: events(a, "start_drag"))           # A drags the original again
     assert events(a, "start_drag")[-1][1] == [str(src / "photo.bin")]
+    assert a.backend.drag_native is True                       # the OS's own drag again
+    assert b.backend.drag_native is False                      # (over there: copy by default)
     a.backend.drag_done("move")                                # moved within A by the OS
     time.sleep(0.2)
     assert not events(a, "trash") and not events(b, "trash")

@@ -30,7 +30,7 @@ START_WAIT = 0.8          # give up if the press hasn't reached our panel by the
 _BORDERLESS, _NONACTIVATING = 0, 1 << 7
 _LEVEL = 1000
 _BEHAVIOR = 1 | 16 | 64 | 256
-_COPY, _LINK, _MOVE = 1, 2, 16                    # NSDragOperation...
+_COPY, _LINK, _GENERIC, _MOVE = 1, 2, 4, 16        # NSDragOperation...
 _CMD, _OPTION = 1 << 20, 1 << 19                   # NSEventModifierFlag...
 
 
@@ -93,6 +93,8 @@ class OSMDragView(NSView, protocols=[objc.protocolNamed("NSDraggingSource")]):
             self.owner._close()
 
     def draggingSession_sourceOperationMaskForDraggingContext_(self, session, context):
+        if self.owner._native:
+            return _COPY | _LINK | _GENERIC | _MOVE      # Finder's own rules decide
         try:
             return _allowed_operation()
         except Exception:
@@ -110,12 +112,14 @@ class DragStarter:
     def __init__(self) -> None:
         self._panel = None
         self._done = None
+        self._native = False
         self._pressed = False
 
     # any thread
     def start(self, paths: List[str], x: float, y: float, press: Callable[[], None],
-              done=None) -> None:
+              done=None, native: bool = False) -> None:
         """done("copy" | "move" | "link" | None) is called once it's dropped."""
+        self._native = native
         AppHelper.callAfter(self._show, list(paths), x, y, press, done)
 
     # -- main thread ---------------------------------------------------------------

@@ -296,6 +296,7 @@ class DragDrop:
         self._probe_at = (0, 0)
         self._paths: List[str] = []
         self._done = None
+        self._native = False
         self._wiggled = 0.0
         self._thread = threading.Thread(target=self._run, name="osm-dnd", daemon=True)
         self._thread.start()
@@ -320,13 +321,14 @@ class DragDrop:
         if self._hwnd:
             user32.PostMessageW(self._hwnd, WM_HIDE, 0, 0)
 
-    def start(self, paths: List[str], x: float, y: float, done=None) -> None:
+    def start(self, paths: List[str], x: float, y: float, done=None, native=False) -> None:
         """Begin dragging `paths` from (x, y): the button is pressed for it.
         done("copy" | "move" | "link" | None) is called when it's dropped."""
         if not self._hwnd:
             return
         self._paths = list(paths)
         self._done = done
+        self._native = native
         self._probe_at = (int(x), int(y))
         user32.PostMessageW(self._hwnd, WM_START, 0, 0)
 
@@ -417,7 +419,7 @@ class DragDrop:
                 user32.ReleaseCapture()
                 done, self._done = self._done, None
                 self._mode = None
-                self._drag(self._paths, done)
+                self._drag(self._paths, done, self._native)
                 return 0
         except Exception:
             log.exception("drag & drop")
@@ -439,7 +441,7 @@ class DragDrop:
         self._mode = None
         self._probe_files = None
 
-    def _drag(self, paths: List[str], done) -> None:
+    def _drag(self, paths: List[str], done, native: bool = False) -> None:
         obj = _data_object(paths)
         if not obj:
             log.warning("Could not start dragging %s", paths)
@@ -448,7 +450,8 @@ class DragDrop:
         try:
             # copy unless the user's keys say otherwise (Explorer would move
             # files out of the temporary folder by default: same drive)
-            _set_dword(obj, "Preferred DropEffect", DROPEFFECT_COPY)
+            if not native:
+                _set_dword(obj, "Preferred DropEffect", DROPEFFECT_COPY)
             effect = wt.DWORD()
             hr = ole32.DoDragDrop(obj, self._source.ptr,
                                   DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,

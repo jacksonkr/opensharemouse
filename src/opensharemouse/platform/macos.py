@@ -235,11 +235,11 @@ class MacBackend(Backend):
             time.sleep(0.03)
         self.inject_button("left", False)
 
-    def start_drag(self, paths, x, y, done=None) -> None:
+    def start_drag(self, paths, x, y, done=None, native=False) -> None:
         if getattr(self, "_dragger", None) is None:
             from .dnd_macos import DragStarter
             self._dragger = DragStarter()
-        self._dragger.start(paths, x, y, lambda: self.inject_button("left", True), done)
+        self._dragger.start(paths, x, y, lambda: self.inject_button("left", True), done, native)
 
     def trash(self, paths) -> bool:
         from AppKit import NSURL, NSFileManager

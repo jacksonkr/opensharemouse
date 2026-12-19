@@ -302,8 +302,8 @@ class WindowsBackend(Backend):
         time.sleep(0.02)
         self._dragdrop().hide()
 
-    def start_drag(self, paths, x, y, done=None) -> None:
-        self._dragdrop().start(list(paths), x, y, done)
+    def start_drag(self, paths, x, y, done=None, native=False) -> None:
+        self._dragdrop().start(list(paths), x, y, done, native)
 
     def trash(self, paths) -> bool:
         class SHFILEOPSTRUCTW(ctypes.Structure):

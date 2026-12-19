@@ -1128,8 +1128,12 @@ class Node:
             # hold the pointer still until the press lands on the drag pad
             self._drag_hold = time.monotonic() + DRAG_HOLD
             log.info("Drop %s wherever you like", what)
+            # a drag of our own files that came back carries on as the OS's own
+            # drag (its usual default: e.g. a move on the same drive, nothing in
+            # the same folder); files from elsewhere are copied by default
             self.backend.start_drag(paths, x, y,
-                                    lambda result: self._dropped(offer, paths, result))
+                                    lambda result: self._dropped(offer, paths, result),
+                                    native=bool(offer.get("local")))
         else:
             log.info("The button was let go before %s arrived: paste them instead", what)
             if self._drag_in is offer:
