@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "opensharemouse"
-version = "0.5.6"
+version = "0.5.7"
 description = "Free, open-source mouse, keyboard and clipboard sharing between Windows and macOS"
 readme = "README.md"
 license = "MIT"

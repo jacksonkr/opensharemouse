@@ -106,8 +106,12 @@ def _relaunch(argv: list) -> None:
     logging.shutdown()
     if sys.platform == "win32":
         subprocess.Popen(argv, close_fds=True)
+    elif sys.platform == "darwin":
+        # a fresh process (same program, so the same macOS permissions): one
+        # that replaced itself with exec() never gets its menu bar icon placed
+        subprocess.Popen(argv, close_fds=True, start_new_session=True)
     else:
-        os.execv(argv[0], argv)  # same process: keeps macOS permissions
+        os.execv(argv[0], argv)
 
 
 def _existing_instance(url: str) -> bool:
