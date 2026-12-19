@@ -37,6 +37,12 @@ class _Delegate(NSObject):
         self.menu = None
         return self
 
+    def applicationDidFinishLaunching_(self, note):
+        try:
+            self.shell._make_bar_item()
+        except Exception:
+            log.exception("menu bar icon")
+
     # Cmd+Q or logging out: shut down cleanly through our own path
     def applicationShouldTerminate_(self, app):
         self.shell.quit()
@@ -121,6 +127,20 @@ class MacShell(Shell):
             menu.addItem_(item)
         return menu
 
+    def _make_bar_item(self) -> None:
+        if self._bar_item is not None:
+            return
+        self._bar_item = NSStatusBar.systemStatusBar().statusItemWithLength_(ITEM_PT)
+        self._bar_item.setMenu_(self._delegate.menu)
+        self._bar_item.setVisible_(True)
+        btn = self._bar_item.button()
+        if btn is not None:
+            btn.setImagePosition_(NSImageOnly)
+        self._state = None
+        self._update()
+        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            3.0, self._delegate, "where:", None, False)
+
     def _update(self) -> None:
         state, tip = self.status()
         if self._status_item is not None:
@@ -166,17 +186,9 @@ class MacShell(Shell):
         delegate.done = done
         delegate.menu = self._make_menu(delegate)
         app.setDelegate_(delegate)
-        self._bar_item = NSStatusBar.systemStatusBar().statusItemWithLength_(ITEM_PT)
-        self._bar_item.setMenu_(delegate.menu)
-        self._bar_item.setAutosaveName_("OpenShareMouse")
-        self._bar_item.setVisible_(True)
-        btn = self._bar_item.button()
-        if btn is not None:
-            btn.setImagePosition_(NSImageOnly)
-        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
-            3.0, delegate, "where:", None, False)
         self._delegate = delegate  # keep alive
-        self._update()
+        # the menu bar icon is made once the app has finished launching
+        # (applicationDidFinishLaunching_): made earlier, macOS may never show it
         NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
             0.5, delegate, "tick:", None, True)
         # The timer runs Python on the main thread every 0.5 s, which also lets
