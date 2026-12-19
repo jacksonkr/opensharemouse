@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Optional
 
 from . import __version__, icons
 
@@ -65,8 +66,45 @@ def _mac_icns(dest: Path, cache: Path) -> bool:
                               capture_output=True).returncode == 0
 
 
+FROZEN = bool(getattr(sys, "frozen", False))
+
+
+def _bundle_path() -> Optional[Path]:
+    """The packaged .app this program runs from (macOS), if any."""
+    for p in Path(sys.executable).resolve().parents:
+        if p.suffix == ".app":
+            return p
+    return None
+
+
+def install_packaged(config_path: Path, start_at_login: bool = True) -> list:
+    """A packaged app is already installed (by its installer / store / the user
+    dragging it to Applications): only add starting at login."""
+    done = []
+    if not start_at_login:
+        return done
+    if sys.platform == "win32":
+        _, startup = _win_paths()
+        exe = Path(sys.executable)
+        _win_shortcut(startup, exe, f'--config "{config_path}"', exe)
+        done.append(f"Starts at login: {startup}")
+    elif sys.platform == "darwin":
+        app = _bundle_path()
+        if app is None:
+            return done
+        _, agent = _mac_paths()
+        agent.parent.mkdir(parents=True, exist_ok=True)
+        with open(agent, "wb") as f:
+            plistlib.dump({"Label": APP_ID, "ProgramArguments": ["/usr/bin/open", "-a", str(app)],
+                           "RunAtLoad": True}, f)
+        done.append(f"Starts at login: {agent}")
+    return done
+
+
 def install(config_path: Path, start_at_login: bool = True) -> list:
     """Returns human-readable lines describing what was done."""
+    if FROZEN:
+        return install_packaged(config_path, start_at_login)
     done = []
     cache = config_path.parent / "icons"
     if sys.platform == "win32":

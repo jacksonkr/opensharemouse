@@ -208,6 +208,17 @@ def main(argv: list | None = None) -> int:
     if args.save or created or args.install:
         cfgmod.save(cfg, path)
         log.info("Saved settings to %s", path)
+    marker = path.parent / "login-item-added"
+    if FROZEN and not marker.exists() and not args.no_login_start and not args.install:
+        # first run of the packaged app: start it at login from now on (once:
+        # if the user removes it later, it stays removed)
+        try:
+            from .installer import install_packaged
+            for line in install_packaged(path):
+                log.info(line)
+            marker.write_text("1")
+        except Exception:
+            log.exception("could not add starting at login")
 
     ui_port = cfg.ui_port or cfg.port + 2
     ui_url = f"http://127.0.0.1:{ui_port}/"
