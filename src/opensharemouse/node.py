@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import logging
 import queue
 import random
@@ -58,6 +59,8 @@ PING_INTERVAL = 1.0
 SCREEN_REFRESH = 2.0
 CLIPBOARD_POLL = 0.3
 DOUBLE_PRESS = 0.5       # seconds between the two presses of the panic key
+RESUME_WAIT = 10.0       # a computer that drops off this briefly (a restart) gets the pointer back
+RESUME_MOVED = 40        # ...unless this computer's own mouse was used meanwhile (pixels)
 DRAG_HOLD = 0.4          # longest the pointer is held while a drag starts
 WAKE_GAP = 5.0           # a heartbeat this late means the computer was asleep
 ACTIVITY_EVERY = 15.0    # how often to tell the OS "the user is active" while sharing
@@ -229,6 +232,8 @@ class Node:
         self._drag_in: Optional[dict] = None
         self._drag_busy = False
         self._drag_start_at: Optional[tuple] = None
+        # the computer we were controlling dropped off (restarting?): wait for it
+        self._resume: Optional[dict] = None
         self._drag_hold = 0.0       # until then the pointer stays put: a drag is starting
 
         # observers (used by tests / future UI)
@@ -278,13 +283,23 @@ class Node:
         log.info("%s ready on port %d (id %s, %s)", self.cfg.name, self.listen_port,
                  self.id[:8], self.os_name)
 
-    def stop(self) -> None:
+    def stop(self, resume_file: Optional[Path] = None) -> None:
+        """Shut down.  With resume_file (a restart), note who had the pointer,
+        so the restarted program can give it back."""
         if self._stop.is_set():
             return
         self._stop.set()
         with self._lock:
             if self.mode == Mode.CONTROLLING:
+                target, point, side = self.target, self._exit_point, self._exit_side
                 self._go_home(center=True, notify=False)
+                if resume_file and target:
+                    try:
+                        resume_file.write_text(json.dumps({
+                            "target": target, "exit": list(point), "side": side,
+                            "cursor": list(self.backend.cursor_pos()), "at": time.time()}))
+                    except (OSError, TypeError):
+                        log.exception("saving where the pointer was")
             elif self.mode == Mode.CONTROLLED:
                 self._release_injected()
         if self.discovery:
@@ -434,6 +449,7 @@ class Node:
         if self.locked:
             self._send(pid, {"t": "locked", "v": True,
                              "usable": self.backend.injects_when_locked})
+        self._maybe_resume(pid)
 
     def _recv_loop(self, conn: Connection) -> None:
         reason = "closed"
@@ -454,6 +470,72 @@ class Node:
             conn.close()
             self._on_conn_closed(conn, reason)
 
+    def _resume_expired(self, pid: str) -> None:
+        with self._lock:
+            r = self._resume
+            if not r or r["target"] != pid or time.monotonic() < r["until"] - 0.05:
+                return
+            self._resume = None
+            if self.mode == Mode.CONTROLLING and self.target == pid and pid not in self.conns:
+                log.info("Pointer returned to this computer")
+                self._go_home(center=False, notify=False)
+
+    def resume_after_restart(self, path: Path) -> None:
+        """We were restarted while controlling another computer: give it the
+        pointer back once it reconnects (if this mouse isn't being used here)."""
+        try:
+            data = json.loads(path.read_text())
+            path.unlink()
+        except (OSError, ValueError):
+            return
+        try:
+            if time.time() - float(data["at"]) > 60:
+                return
+            cx, cy = self.backend.cursor_pos()
+            ox, oy = data["cursor"]
+            if abs(cx - ox) + abs(cy - oy) > RESUME_MOVED:
+                return                      # someone is using this computer's mouse
+            self._resume = {"target": str(data["target"]), "until": time.monotonic() + RESUME_WAIT,
+                            "exit": (float(data["exit"][0]), float(data["exit"][1])),
+                            "side": str(data["side"]), "cursor": (ox, oy)}
+        except (KeyError, TypeError, ValueError):
+            return
+        log.info("Giving the pointer back to %s once it reconnects",
+                 self.machine_meta.get(self._resume["target"], {}).get("name", "the other computer"))
+        t = threading.Timer(RESUME_WAIT, lambda: setattr(self, "_resume", None)
+                            if self._resume and time.monotonic() >= self._resume["until"] - 0.05
+                            else None)
+        t.daemon = True
+        t.start()
+
+    def _maybe_resume(self, pid: str) -> None:
+        """`pid` (re)connected: was it holding the pointer when the link dropped?"""
+        with self._lock:
+            r = self._resume
+            if not r or r["target"] != pid or time.monotonic() > r["until"]:
+                return
+            self._resume = None
+            if self.mode == Mode.CONTROLLING and self.target == pid:
+                pass                        # it restarted; we kept the pointer for it
+            elif self.mode == Mode.LOCAL and "exit" in r:
+                cx, cy = self.backend.cursor_pos()
+                ox, oy = r["cursor"]
+                if abs(cx - ox) + abs(cy - oy) > RESUME_MOVED:
+                    return                  # this computer's mouse was used meanwhile
+                self._exit_point = r["exit"]
+                self._exit_side = r["side"]
+                self.target = pid
+                self._set_mode(Mode.CONTROLLING)
+                self.backend.begin_capture()
+                if self.cfg.hide_cursor:
+                    self._call_later(lambda: self.backend.set_cursor_hidden(True)
+                                     if self.mode == Mode.CONTROLLING else None)
+            else:
+                return
+        self._send(pid, {"t": "enter", "x": 0, "y": 0, "keep": True})
+        c = self.conns.get(pid)
+        log.info("Pointer back on %s", c.peer.name if c else pid)
+
     def _on_conn_closed(self, conn: Connection, reason: str) -> None:
         pid = conn.peer.id
         with self._lock:
@@ -465,8 +547,15 @@ class Node:
             if not self._stop.is_set():
                 log.warning("Disconnected from %s: %s", conn.peer.name, reason)
             if self.mode == Mode.CONTROLLING and self.target == pid:
-                log.info("Pointer returned to this computer")
-                self._go_home(center=False, notify=False)
+                if self._stop.is_set():
+                    self._go_home(center=False, notify=False)
+                else:
+                    # probably restarting (an update): hold the pointer for it
+                    log.info("Waiting a moment for %s to come back", conn.peer.name)
+                    self._resume = {"target": pid, "until": time.monotonic() + RESUME_WAIT}
+                    t = threading.Timer(RESUME_WAIT, self._resume_expired, args=(pid,))
+                    t.daemon = True
+                    t.start()
             elif self.mode == Mode.CONTROLLED and self.controller == pid:
                 self._release_injected()
                 self.controller = None
@@ -1253,7 +1342,11 @@ class Node:
             return
         if t == "enter":
             t0 = time.monotonic()
-            self._on_enter(pid, float(msg["x"]), float(msg["y"]))
+            if msg.get("keep"):                # resumed after a restart: stay put
+                x, y = self.backend.cursor_pos()
+            else:
+                x, y = float(msg["x"]), float(msg["y"])
+            self._on_enter(pid, x, y)
             if isinstance(msg.get("drag"), dict):
                 self._drag_arrived(pid, msg["drag"])
             self._enter_t = time.monotonic()
@@ -1557,6 +1650,7 @@ class Node:
     def _go_home(self, *, center: bool = False, at: Optional[tuple] = None,
                  notify: bool) -> None:
         """Take the pointer back from the target. Caller holds the lock."""
+        self._resume = None
         if self.mode != Mode.CONTROLLING:
             return
         pid = self.target

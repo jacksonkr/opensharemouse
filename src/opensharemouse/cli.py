@@ -216,6 +216,7 @@ def main(argv: list | None = None) -> int:
         backend = create_backend(args.backend)
         node = Node(cfg, backend, save_config=save_config)
         node.start()
+        node.resume_after_restart(path.parent / "resume.json")
     except PortInUse:
         if _existing_instance(ui_url):
             log.info("OpenShareMouse is already running; opening its settings page")
@@ -286,7 +287,7 @@ def main(argv: list | None = None) -> int:
     finally:
         log.info("Shutting down")
         ui.stop()
-        node.stop()
+        node.stop(resume_file=path.parent / "resume.json" if restart.is_set() else None)
     if restart.is_set():
         _relaunch(_relaunch_args(args, path))
     return 0

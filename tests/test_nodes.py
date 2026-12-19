@@ -162,13 +162,73 @@ def test_clipboard_both_ways(pair):
     assert b.backend.get_clipboard_text() == "line1\nline2"
 
 
-def test_disconnect_while_controlling_returns_pointer(pair):
+def test_disconnect_while_controlling_returns_pointer(pair, monkeypatch):
+    import opensharemouse.node as nodemod
+    monkeypatch.setattr(nodemod, "RESUME_WAIT", 1.0)
     a, b = pair
     a.on_mouse_move(1919, 500, 0, 0)
     assert a.mode == Mode.CONTROLLING
     b.stop()
-    assert wait_for(lambda: a.mode == Mode.LOCAL, timeout=8)
+    assert wait_for(lambda: "bbbb" not in a.conns, timeout=8)
+    assert a.mode == Mode.CONTROLLING                  # waits a moment for it...
+    assert wait_for(lambda: a.mode == Mode.LOCAL, timeout=5)   # ...then gives up
     assert not a.backend.captured
+
+
+def test_pointer_waits_for_a_restarting_computer():
+    b = make_node("B", id="bbbb")
+    b.start()
+    port = b.listen_port
+    a = make_node("A", id="aaaa", peers=[f"127.0.0.1:{port}"])
+    a.start()
+    b2 = None
+    try:
+        connect(a, b)
+        arrange(a, [b], {"aaaa": [0, 0], "bbbb": [1920, 0]})
+        a.on_mouse_move(1919, 500, 0, 0)
+        assert wait_for(lambda: b.mode == Mode.CONTROLLED)
+        b.stop()                                       # B restarts (an update)
+        assert wait_for(lambda: "bbbb" not in a.conns, timeout=8)
+        b2 = Node(Config(id="bbbb", name="B", password="pw", port=port, discovery=False),
+                  DummyBackend())
+        b2.backend.pos = (700, 300)
+        b2.start()
+        assert wait_for(lambda: b2.mode == Mode.CONTROLLED, timeout=15)
+        assert a.mode == Mode.CONTROLLING and a.target == "bbbb"
+        assert b2._vpos == (700, 300)                  # the pointer stayed where it was
+    finally:
+        if b2:
+            b2.stop()
+        a.stop()
+
+
+def test_restarted_controller_takes_the_pointer_back(tmp_path):
+    b = make_node("B", id="bbbb")
+    b.start()
+    a = make_node("A", id="aaaa", peers=[f"127.0.0.1:{b.listen_port}"])
+    a.start()
+    a2 = None
+    try:
+        connect(a, b)
+        arrange(a, [b], {"aaaa": [0, 0], "bbbb": [1920, 0]})
+        a.on_mouse_move(1919, 500, 0, 0)
+        assert wait_for(lambda: b.mode == Mode.CONTROLLED)
+        resume = tmp_path / "resume.json"
+        a.stop(resume_file=resume)                     # A restarts (an update)
+        assert resume.exists()
+        a2 = Node(Config(id="aaaa", name="A", password="pw", port=0, discovery=False,
+                         peers=[f"127.0.0.1:{b.listen_port}"], layout=a.cfg.layout),
+                  DummyBackend())
+        a2.backend.pos = a.backend.pos
+        a2.start()
+        a2.resume_after_restart(resume)
+        assert not resume.exists()
+        assert wait_for(lambda: a2.mode == Mode.CONTROLLING and b.mode == Mode.CONTROLLED,
+                        timeout=15)
+    finally:
+        if a2:
+            a2.stop()
+        b.stop()
 
 
 def test_reconnects_after_peer_restart():
@@ -190,6 +250,35 @@ def test_reconnects_after_peer_restart():
             b2.stop()
     finally:
         a.stop()
+
+
+def test_restarted_controller_leaves_it_if_its_mouse_was_used(tmp_path):
+    b = make_node("B", id="bbbb")
+    b.start()
+    a = make_node("A", id="aaaa", peers=[f"127.0.0.1:{b.listen_port}"])
+    a.start()
+    a2 = None
+    try:
+        connect(a, b)
+        arrange(a, [b], {"aaaa": [0, 0], "bbbb": [1920, 0]})
+        a.on_mouse_move(1919, 500, 0, 0)
+        assert wait_for(lambda: b.mode == Mode.CONTROLLED)
+        resume = tmp_path / "resume.json"
+        a.stop(resume_file=resume)
+        a2 = Node(Config(id="aaaa", name="A", password="pw", port=0, discovery=False,
+                         peers=[f"127.0.0.1:{b.listen_port}"], layout=a.cfg.layout),
+                  DummyBackend())
+        x, y = a.backend.pos
+        a2.backend.pos = (x - 300, y + 200)            # someone moved this mouse meanwhile
+        a2.start()
+        a2.resume_after_restart(resume)
+        assert wait_for(lambda: "bbbb" in a2.conns, timeout=15)
+        time.sleep(0.5)
+        assert a2.mode == Mode.LOCAL
+    finally:
+        if a2:
+            a2.stop()
+        b.stop()
 
 
 def test_wrong_password_does_not_connect():
