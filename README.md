@@ -12,7 +12,7 @@ behavior. It is not affiliated with, endorsed by, or sponsored by ShareMouse or
 its developers. If you need a supported commercial product, check out
 ShareMouse.
 
-> Status: **0.5 – early**. Mouse, keyboard, clipboard (text, formatting,
+> Status: **0.6 – early**. Mouse, keyboard, clipboard (text, formatting,
 > images), file copy/paste and drag & drop work.
 
 ## Features
@@ -45,6 +45,10 @@ ShareMouse.
   lock-screen password with the shared keyboard
 - Automatic discovery on the local network, or fixed IP addresses
 - Every computer can control every other: just use whichever mouse is at hand
+- Scrolling feels native: a PC wheel scrolls the Mac by lines, so macOS applies its own
+  scrolling speed and acceleration
+- Updates and restarts don't lose your place: the pointer waits for a restarting
+  computer and goes back to it
 - Encrypted link (AES-256-GCM, key derived from a shared password)
 - Robust connection handling:
   - heartbeats detect a dead link within a few seconds
@@ -99,6 +103,10 @@ This saves the password, adds OpenShareMouse to the Start Menu (Windows) or
 `~/Applications` (macOS), starts it at login, and launches it without a
 console window. `opensharemouse --uninstall` removes the shortcuts again.
 (To run it in a terminal instead: `opensharemouse --password ... --save --ui`.)
+
+Started without a password and without a terminal (e.g. the packaged app opened from
+Finder or the Start Menu), it opens a short setup page in your browser instead: this
+computer's name and the shared password.
 
 The computers find each other on the local network; the tray / menu bar icon turns
 green when they connect. Clicking the icon opens the **Display Manager** in
