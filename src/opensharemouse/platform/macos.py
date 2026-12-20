@@ -196,10 +196,9 @@ class MacBackend(Backend):
             subprocess.Popen(["/usr/bin/open", "x-apple.systempreferences:"
                               "com.apple.preference.security?Privacy_Accessibility"])
             log.warning("Waiting for Accessibility and Input Monitoring permission…")
-            deadline = time.monotonic() + 30 * 60
+            # wait for as long as it takes: giving up looked like a crash to users
+            # who turned the permissions on later
             while not _granted_now():
-                if time.monotonic() > deadline:
-                    raise RuntimeError("Permissions were not granted; quitting.")
                 time.sleep(1)
             log.info("Permissions granted")
         for attempt in range(6):
