@@ -208,6 +208,7 @@ class Node:
         # target-side bookkeeping
         self._vpos = (0.0, 0.0)
         self._injected_keys: set = set()
+        self._injected_raw: set = set()      # the same keys, as the controller named them
         self._injected_buttons: set = set()
         self._controller_os = ""
         self._rtt: dict = {}           # peer id -> last round trip (ms)
@@ -1439,7 +1440,8 @@ class Node:
         cx, cy = geometry.clamp(self.screens, nx, ny)
         dragging = (self._injected_buttons == {"left"} and self._drag_enabled()
                     and (self._drag_in is None or bool(self._drag_in.get("started"))))
-        if (nx, ny) != (cx, cy) and (not self._injected_buttons or dragging):
+        if (nx, ny) != (cx, cy) and (not self._injected_buttons or dragging) \
+                and self._switch_key_held(self._injected_keys | self._injected_raw):
             # Pushing past one of our edges: is another computer there?
             direction = (sum(d[0] for d in self._ctrail), sum(d[1] for d in self._ctrail))
             for side, beyond in (("left", nx < cx), ("right", nx > cx),
@@ -1463,6 +1465,12 @@ class Node:
                     break
         self._vpos = (cx, cy)
         self.backend.inject_move(cx, cy, dx, dy)
+
+    def _switch_key_held(self, keys: set) -> bool:
+        """Our "only switch while this key is held" setting. It applies to the
+        pointer leaving us, whoever's mouse is moving it."""
+        mod = self.cfg.switch_modifier
+        return not mod or mod in {generic(k) for k in keys}
 
     def _drag_out_controlled(self, to: str, cx: float, cy: float, tx: float, ty: float) -> bool:
         """Files dragged here (by the controller's mouse) leave across our edge."""
@@ -1552,11 +1560,13 @@ class Node:
         if mapped in MODIFIERS or name in MODIFIERS:
             # modifier names only (never letters), to diagnose shortcut mapping
             log.debug("key %s %s -> %s", name, "down" if down else "up", mapped)
-        name = mapped
         if down:
-            self._injected_keys.add(name)
+            self._injected_keys.add(mapped)
+            self._injected_raw.add(name)
         else:
-            self._injected_keys.discard(name)
+            self._injected_keys.discard(mapped)
+            self._injected_raw.discard(name)
+        name = mapped
         self.backend.inject_key(name, down)
 
     def _apply_button(self, button: str, down: bool) -> None:
@@ -1603,6 +1613,7 @@ class Node:
             except Exception:
                 log.exception("releasing key")
         self._injected_keys.clear()
+        self._injected_raw.clear()
 
     # -- controller side -------------------------------------------------------
     def _switch_to(self, pid: str, x: float, y: float, side: str,
@@ -1756,8 +1767,7 @@ class Node:
         dragging = self._buttons_down == {"left"} and self._drag_enabled() and not alone
         if (self._buttons_down and not dragging) or (alone and not (opts["wrap_x"] or opts["wrap_y"])):
             return False
-        mod = self.cfg.switch_modifier
-        if mod and mod not in {generic(k) for k in self._held}:
+        if not self._switch_key_held(self._held):
             return False
         screens = self.screens
         sides = geometry.SIDES

@@ -364,6 +364,21 @@ def test_switch_modifier_and_corners(pair):
     assert a.on_mouse_move(1919, 500, 0, 0) is True
 
 
+def test_controlled_computer_keeps_its_own_switch_key(pair):
+    """B wants Ctrl held to leave it, even when A's mouse moves the pointer."""
+    a, b = pair
+    b.cfg.switch_modifier = "ctrl"
+    assert a.on_mouse_move(1919, 540, 0, 0) is True
+    assert wait_for(lambda: b.mode == Mode.CONTROLLED)
+    assert a.on_mouse_move(0, 0, -500, 0) is True
+    time.sleep(0.5)
+    assert b.mode == Mode.CONTROLLED and a.mode == Mode.CONTROLLING
+    assert a.on_key("ctrl_l", True) is True
+    assert wait_for(lambda: "ctrl_l" in b._injected_raw)
+    assert a.on_mouse_move(0, 0, -500, 0) is True
+    assert wait_for(lambda: a.mode == Mode.LOCAL)
+
+
 # what each key on one computer's keyboard becomes on the other computer
 PC_KEYS = ("ctrl_l", "meta_l", "alt_l", "a")      # Ctrl, Win/Start, Alt, a letter
 MAC_KEYS = ("ctrl_l", "alt_l", "meta_l", "a")     # Control, Option, Cmd, a letter
