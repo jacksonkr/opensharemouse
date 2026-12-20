@@ -111,6 +111,30 @@ def _permissions_ok(prompt: bool) -> bool:
     return ax and listen
 
 
+def _listen_probe() -> bool:
+    """CGPreflightListenEventAccess can keep answering no for the life of the
+    process after Input Monitoring is switched on; making a listen-only event
+    tap is the live check."""
+    try:
+        tap = Quartz.CGEventTapCreate(
+            Quartz.kCGSessionEventTap, Quartz.kCGHeadInsertEventTap,
+            Quartz.kCGEventTapOptionListenOnly,
+            Quartz.CGEventMaskBit(Quartz.kCGEventKeyDown),
+            lambda proxy, type_, event, refcon: event, None)
+    except Exception:
+        return False
+    if tap is None:
+        return False
+    Quartz.CFMachPortInvalidate(tap)
+    return True
+
+
+def _granted_now() -> bool:
+    if _permissions_ok(prompt=False):
+        return True
+    return _check_accessibility(False) and _listen_probe()
+
+
 # NX_KEYTYPE_* codes for the media keys
 _MEDIA_KEYS = {"volume_up": 0, "volume_down": 1, "volume_mute": 7, "media_play_pause": 16,
                "media_next": 17, "media_prev": 18}
@@ -173,7 +197,7 @@ class MacBackend(Backend):
                               "com.apple.preference.security?Privacy_Accessibility"])
             log.warning("Waiting for Accessibility and Input Monitoring permission…")
             deadline = time.monotonic() + 30 * 60
-            while not _permissions_ok(prompt=False):
+            while not _granted_now():
                 if time.monotonic() > deadline:
                     raise RuntimeError("Permissions were not granted; quitting.")
                 time.sleep(1)
