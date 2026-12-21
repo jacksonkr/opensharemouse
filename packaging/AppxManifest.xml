@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MSIX manifest. packaging/build_windows.ps1 fills in the {PLACEHOLDERS}:
+     for the Microsoft Store, use the identity Partner Center shows under
+     Product identity (Package/Identity/Name and Publisher). -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+  xmlns:desktop2="http://schemas.microsoft.com/appx/manifest/desktop/windows10/2"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap5 desktop2 rescap">
+
+  <Identity Name="{IDENTITY_NAME}" Publisher="{PUBLISHER}" Version="{VERSION}"
+            ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>OpenShareMouse</DisplayName>
+    <PublisherDisplayName>{PUBLISHER_DISPLAY}</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <Description>Share one mouse and keyboard, the clipboard and files between Windows and Mac computers. Free and open source.</Description>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="OpenShareMouse" Executable="OpenShareMouse\OpenShareMouse.exe"
+                 EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="OpenShareMouse"
+                          Description="Share one mouse and keyboard between Windows and Mac"
+                          BackgroundColor="transparent"
+                          Square150x150Logo="Assets\Square150x150Logo.png"
+                          Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
+      </uap:VisualElements>
+      <Extensions>
+        <!-- start at login; the user can turn it off in Settings > Apps > Startup -->
+        <uap5:Extension Category="windows.startupTask">
+          <uap5:StartupTask TaskId="OpenShareMouseStartup" Enabled="true"
+                            DisplayName="OpenShareMouse" />
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Extensions>
+    <!-- let the other computers reach us on home/work networks without a prompt:
+         TCP for the connection, UDP for finding each other -->
+    <desktop2:Extension Category="windows.firewallRules">
+      <desktop2:FirewallRules Executable="OpenShareMouse\OpenShareMouse.exe">
+        <desktop2:Rule Direction="in" IPProtocol="TCP" Profile="private"
+                       LocalPortMin="24850" LocalPortMax="24850" />
+        <desktop2:Rule Direction="in" IPProtocol="UDP" Profile="private"
+                       LocalPortMin="24851" LocalPortMax="24851" />
+        <desktop2:Rule Direction="in" IPProtocol="TCP" Profile="domain"
+                       LocalPortMin="24850" LocalPortMax="24850" />
+        <desktop2:Rule Direction="in" IPProtocol="UDP" Profile="domain"
+                       LocalPortMin="24851" LocalPortMax="24851" />
+      </desktop2:FirewallRules>
+    </desktop2:Extension>
+  </Extensions>
+
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <Capability Name="privateNetworkClientServer" />
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

@@ -77,6 +77,19 @@ def _bundle_path() -> Optional[Path]:
     return None
 
 
+def in_msix() -> bool:
+    """Running from an MSIX package (e.g. the Microsoft Store build)?"""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    length = ctypes.c_uint32(0)
+    try:
+        rc = ctypes.windll.kernel32.GetCurrentPackageFullName(ctypes.byref(length), None)
+    except AttributeError:       # Windows 7
+        return False
+    return rc != 15700           # APPMODEL_ERROR_NO_PACKAGE
+
+
 def install_packaged(config_path: Path, start_at_login: bool = True) -> list:
     """A packaged app is already installed (by its installer / store / the user
     dragging it to Applications): only add starting at login."""
@@ -84,6 +97,10 @@ def install_packaged(config_path: Path, start_at_login: bool = True) -> list:
     if not start_at_login:
         return done
     if sys.platform == "win32":
+        if in_msix():
+            # the package's StartupTask starts it at login (on by default; the
+            # user can turn it off in Settings > Apps > Startup)
+            return done
         _, startup = _win_paths()
         exe = Path(sys.executable)
         _win_shortcut(startup, exe, f'--config "{config_path}"', exe)

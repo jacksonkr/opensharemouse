@@ -3,7 +3,8 @@
     python packaging/make_icons.py OUT_DIR
 
 writes OUT_DIR/OpenShareMouse.iconset/ (for `iconutil -c icns` on macOS),
-OUT_DIR/OpenShareMouse.ico (Windows) and OUT_DIR/OpenShareMouse-1024.png.
+OUT_DIR/OpenShareMouse.ico (Windows), OUT_DIR/OpenShareMouse-1024.png and
+OUT_DIR/msix/ (the logos an MSIX package needs).
 
 The design: the status icon's white pointer with a green "connected" badge, on
 a blue rounded square laid out on Apple's icon grid (824 of 1024 px).
@@ -11,7 +12,9 @@ a blue rounded square laid out on Apple's icon grid (824 of 1024 px).
 
 from __future__ import annotations
 
+import struct
 import sys
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -70,6 +73,35 @@ def render(size: int) -> bytes:
     return bytes(out)
 
 
+def _png_wide(rgba: bytes, size: int, width: int) -> bytes:
+    """`size`-square art centred on a transparent `width` x `size` canvas."""
+    pad = (width - size) // 2
+    rows = []
+    for y in range(size):
+        line = rgba[y * size * 4:(y + 1) * size * 4]
+        rows.append(b"\x00" + bytes(pad * 4) + line + bytes((width - size - pad) * 4))
+    raw = b"".join(rows)
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, size, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def msix_assets(out: Path) -> None:
+    """Logos named as packaging/AppxManifest.xml refers to them."""
+    out.mkdir(parents=True, exist_ok=True)
+    for name, size in (("Square44x44Logo", 44), ("Square150x150Logo", 150), ("StoreLogo", 50),
+                       ("Square44x44Logo.targetsize-16", 16), ("Square44x44Logo.targetsize-24", 24),
+                       ("Square44x44Logo.targetsize-32", 32), ("Square44x44Logo.targetsize-48", 48),
+                       ("Square44x44Logo.targetsize-256", 256)):
+        (out / f"{name}.png").write_bytes(icons.png(render(size), size))
+    (out / "Wide310x150Logo.png").write_bytes(_png_wide(render(150), 150, 310))
+
+
 def main(out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     pngs = {}
@@ -84,6 +116,7 @@ def main(out: Path) -> None:
     (out / "OpenShareMouse.ico").write_bytes(
         icons.ico([(s, pngs[s]) for s in (16, 32, 48, 64, 128, 256)]))
     (out / "OpenShareMouse-1024.png").write_bytes(pngs[1024])
+    msix_assets(out / "msix")
     print("wrote", out)
 
 
