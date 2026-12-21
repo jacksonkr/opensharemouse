@@ -187,3 +187,7 @@ backend, so they never touch your real mouse or keyboard.
 ## License
 
 [MIT](LICENSE): free to use, modify and share.
+
+## Privacy
+
+OpenShareMouse collects nothing and never contacts the internet. See [PRIVACY.md](PRIVACY.md).
