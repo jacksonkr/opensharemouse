@@ -20,15 +20,11 @@ login with a `StartupTask` (the user can turn it off in Settings > Apps >
 Startup; the app then adds no Startup shortcut of its own), and opens TCP 24850
 and UDP 24851 on private and domain networks in the firewall.
 
-For the Store: reserve the name "OpenShareMouse" in Partner Center, then build
-with the identity it shows under Product identity:
-
-```
-$env:MSIX_IDENTITY_NAME = "12345Publisher.OpenShareMouse"
-$env:MSIX_PUBLISHER = "CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX"
-$env:MSIX_PUBLISHER_DISPLAY = "Your publisher name"
-```
-
+For the Store: the name "OpenShareMouse" is reserved in Partner Center (Store ID
+9PKK985FFQQK, https://apps.microsoft.com/detail/9PKK985FFQQK; submit within three
+months of 21 Dec 2026 to keep it). The build uses its Product identity by default
+(`BlueRnD.OpenShareMouse`, publisher Blue RnD); override with `MSIX_IDENTITY_NAME`,
+`MSIX_PUBLISHER` and `MSIX_PUBLISHER_DISPLAY` for a different listing,
 and upload the unsigned `.msix`: the Store signs it. To install an MSIX outside
 the Store it must be signed (`MSIX_SIGN_PFX`, `MSIX_SIGN_PASSWORD`) with a
 certificate the PC trusts.

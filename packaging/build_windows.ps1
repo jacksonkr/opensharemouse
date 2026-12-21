@@ -5,9 +5,10 @@
 #
 # Environment (all optional):
 #   PYTHON                  the Python to build with (default .venv\Scripts\python.exe)
-#   MSIX_IDENTITY_NAME      Package/Identity/Name from Partner Center (Product identity)
-#   MSIX_PUBLISHER          Package/Identity/Publisher from Partner Center, "CN=..."
-#   MSIX_PUBLISHER_DISPLAY  Package/Properties/PublisherDisplayName from Partner Center
+#   MSIX_IDENTITY_NAME      Package/Identity/Name (default: the Store listing's, from
+#                           Partner Center > OpenShareMouse > Product identity)
+#   MSIX_PUBLISHER          Package/Identity/Publisher, "CN=..." (default: the Store's)
+#   MSIX_PUBLISHER_DISPLAY  Package/Properties/PublisherDisplayName (default: the Store's)
 #   MSIX_SIGN_PFX           a .pfx to sign the MSIX with, for installing it outside
 #                           the Store (the Store signs its own copy); its password
 #                           in MSIX_SIGN_PASSWORD. Its subject must equal MSIX_PUBLISHER.
@@ -75,9 +76,9 @@ if (-not $makeappx) {
   New-Item -ItemType Directory -Force "$stage\Assets" | Out-Null
   Copy-Item -Recurse $dist "$stage\OpenShareMouse"
   Copy-Item "$out\icons\msix\*.png" "$stage\Assets"
-  $name = if ($env:MSIX_IDENTITY_NAME) { $env:MSIX_IDENTITY_NAME } else { "OpenShareMouse" }
-  $publisher = if ($env:MSIX_PUBLISHER) { $env:MSIX_PUBLISHER } else { "CN=OpenShareMouse" }
-  $display = if ($env:MSIX_PUBLISHER_DISPLAY) { $env:MSIX_PUBLISHER_DISPLAY } else { "OpenShareMouse" }
+  $name = if ($env:MSIX_IDENTITY_NAME) { $env:MSIX_IDENTITY_NAME } else { "BlueRnD.OpenShareMouse" }
+  $publisher = if ($env:MSIX_PUBLISHER) { $env:MSIX_PUBLISHER } else { "CN=855EFAB0-BB3B-4D72-A57E-958A25611E5A" }
+  $display = if ($env:MSIX_PUBLISHER_DISPLAY) { $env:MSIX_PUBLISHER_DISPLAY } else { "Blue RnD" }
   $esc = { param($s) [System.Security.SecurityElement]::Escape($s) }
   (Get-Content -Raw packaging\AppxManifest.xml).
     Replace("{IDENTITY_NAME}", (& $esc $name)).
