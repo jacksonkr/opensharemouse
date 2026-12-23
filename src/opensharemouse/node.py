@@ -1373,6 +1373,8 @@ class Node:
         if t == "release":
             with self._lock:
                 if self.mode == Mode.CONTROLLING and self.target == pid:
+                    log.info("%s took its pointer back (its own mouse or trackpad moved)",
+                             self._peer_name(pid))
                     self._go_home(center=False, notify=False)
             return
         if t == "locate":
@@ -1499,6 +1501,12 @@ class Node:
         self._hand_off(to, tx, ty, drag=offer)
         return True
 
+    def _peer_name(self, pid: str) -> str:
+        conn = self.conns.get(pid)
+        if conn:
+            return conn.peer.name
+        return self.machine_meta.get(pid, {}).get("name", pid)
+
     def _hand_off(self, to: str, x: float, y: float, drag: Optional[dict] = None) -> None:
         """The pointer leaves us for machine `to` (the controller or another)."""
         with self._lock:
@@ -1508,6 +1516,7 @@ class Node:
             self._release_injected()
             self.controller = None
             self._set_mode(Mode.LOCAL)
+        log.info("Pointer leaves for %s at %d,%d", self._peer_name(to), x, y)
         if pid:
             msg = {"t": "leave", "to": to, "x": x, "y": y}
             if drag:
@@ -1758,6 +1767,8 @@ class Node:
             vx, vy = self._vpos
             if abs(x - vx) + abs(y - vy) <= TAKEOVER_PX:
                 return False
+            log.info("This computer's own mouse or trackpad moved (%d px off): taking the "
+                     "pointer back", abs(x - vx) + abs(y - vy))
             self._take_back()
         raw = (x, y)
         self._trail = (self._trail + [raw])[-TRAIL:]
