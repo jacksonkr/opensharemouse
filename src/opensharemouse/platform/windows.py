@@ -221,6 +221,9 @@ class WindowsBackend(Backend):
         self._kbd_proc = HOOKPROC(self._kbd_cb)
         self._capturing = False
         self._park = (0, 0)
+        self._home = (0, 0)        # where capture parks the pointer
+        self._warp_to = None       # a re-park we made: its move is not the user's
+        self._last_slip_log = 0.0
         self._hidden = False
         self._wheel_rem = [0.0, 0.0]
         self._clip_hwnd = None
@@ -346,6 +349,28 @@ class WindowsBackend(Backend):
         finally:
             wtsapi32.WTSFreeMemory(buf)
 
+    def _measure_from_cursor(self) -> None:
+        """Movement is measured from the parked pointer. When this hook
+        answers late (Python busy elsewhere), Windows lets that move through
+        and the pointer slips off its spot; measured from the old spot, every
+        later move would then carry the slip as a push in one direction.
+        Measure from where the pointer really is."""
+        pt = wt.POINT()
+        user32.GetCursorPos(ctypes.byref(pt))
+        cur = (pt.x, pt.y)
+        if cur == self._park:
+            return
+        now = time.monotonic()
+        if now - self._last_slip_log > 10:
+            self._last_slip_log = now
+            log.info("Parked pointer slipped %d px (input hook answered late); compensating",
+                     abs(cur[0] - self._park[0]) + abs(cur[1] - self._park[1]))
+        self._park = cur
+
+    def _repark(self, x: int, y: int) -> None:
+        self._warp_to = (x, y)
+        user32.SetCursorPos(x, y)
+
     def health_check(self) -> None:
         """Windows silently drops low-level hooks that respond too slowly.
         If we are capturing but the pointer escaped its parking spot, the
@@ -354,10 +379,16 @@ class WindowsBackend(Backend):
             return
         x, y = self.cursor_pos()
         px, py = self._park
-        if abs(x - px) + abs(y - py) > 40 and time.monotonic() - self._last_hook_event > 0.5:
+        idle = time.monotonic() - self._last_hook_event > 0.5
+        if abs(x - px) + abs(y - py) > 40 and idle:
             log.warning("Input hook stopped responding; reinstalling")
             user32.PostThreadMessageW(self._tid, WM_REHOOK, 0, 0)
-            user32.SetCursorPos(int(px), int(py))
+            self._park = self._home
+            self._repark(*self._home)
+        elif idle and (px, py) != self._home:
+            # slipped earlier: back to the middle, away from the screen edges
+            self._park = self._home
+            self._repark(*self._home)
 
     # -- hooks -------------------------------------------------------------
     def _mouse_cb(self, n_code, w_param, l_param):
@@ -378,6 +409,11 @@ class WindowsBackend(Backend):
         if msg == WM_MOUSEMOVE:
             x, y = ms.pt.x, ms.pt.y
             if self._capturing:
+                if self._warp_to == (x, y):          # our own re-park
+                    self._warp_to = None
+                    self._park = (x, y)
+                    return True
+                self._measure_from_cursor()
                 return h.on_mouse_move(x, y, x - self._park[0], y - self._park[1])
             return h.on_mouse_move(x, y, 0, 0)
         if msg in (WM_LBUTTONDOWN, WM_LBUTTONUP):
@@ -448,7 +484,8 @@ class WindowsBackend(Backend):
     def begin_capture(self) -> None:
         cx = user32.GetSystemMetrics(SM_CXSCREEN) // 2
         cy = user32.GetSystemMetrics(SM_CYSCREEN) // 2
-        self._park = (cx, cy)
+        self._park = self._home = (cx, cy)
+        self._warp_to = None
         user32.SetCursorPos(cx, cy)
         self._capturing = True
 
