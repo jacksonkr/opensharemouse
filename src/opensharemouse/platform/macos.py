@@ -71,6 +71,7 @@ NUM_BUTTON = {v: k for k, v in BUTTON_NUM.items()}
 
 # scroll conversion (Windows wheel units: 120 per notch)
 WIN_UNITS_PER_LINE = 120.0     # one mac wheel "line" ~ one PC wheel notch
+PIXELS_PER_WIN_UNIT = 0.4      # injected: one PC notch = 48 px
 WIN_UNITS_PER_PIXEL = 2.5      # trackpad pixels
 
 
@@ -498,17 +499,26 @@ class MacBackend(Backend):
         self._post(ev)
 
     def inject_wheel(self, dx, dy) -> None:
-        # Sent as whole lines, like a Mac mouse wheel, so macOS applies its own
-        # scrolling speed and acceleration (System Settings > Mouse).  One PC
-        # wheel notch (120 units) is one line; finer wheels add up to lines.
-        self._wheel_rem[0] += -dx / WIN_UNITS_PER_LINE    # mac: positive = left
-        self._wheel_rem[1] += dy / WIN_UNITS_PER_LINE
-        wx, wy = int(self._wheel_rem[0]), int(self._wheel_rem[1])
+        # Sent in pixels, which apps scroll smoothly. (Whole lines, like a
+        # Mac's own notched wheel, made every PC notch a visible jump.)
+        now = time.monotonic()
+        rem = self._wheel_rem
+        if now - getattr(self, "_wheel_t", 0.0) > 0.5:
+            rem[0] = rem[1] = 0.0               # a new scroll: no stale leftovers
+        self._wheel_t = now
+        px, py = -dx * PIXELS_PER_WIN_UNIT, dy * PIXELS_PER_WIN_UNIT   # mac: positive = left
+        if px and (px > 0) != (rem[0] > 0):
+            rem[0] = 0.0                        # direction changed
+        if py and (py > 0) != (rem[1] > 0):
+            rem[1] = 0.0
+        rem[0] += px
+        rem[1] += py
+        wx, wy = int(rem[0]), int(rem[1])
         if not wx and not wy:
             return
-        self._wheel_rem[0] -= wx
-        self._wheel_rem[1] -= wy
-        ev = Quartz.CGEventCreateScrollWheelEvent(self._src, Quartz.kCGScrollEventUnitLine, 2, wy, wx)
+        rem[0] -= wx
+        rem[1] -= wy
+        ev = Quartz.CGEventCreateScrollWheelEvent(self._src, Quartz.kCGScrollEventUnitPixel, 2, wy, wx)
         self._post(ev)
 
     def _post_media(self, key: int, down: bool) -> None:

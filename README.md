@@ -45,8 +45,8 @@ ShareMouse.
   lock-screen password with the shared keyboard
 - Automatic discovery on the local network, or fixed IP addresses
 - Every computer can control every other: just use whichever mouse is at hand
-- Scrolling feels native: a PC wheel scrolls the Mac by lines, so macOS applies its own
-  scrolling speed and acceleration
+- Smooth scrolling: a PC wheel scrolls the Mac smoothly, about 48 pixels a notch
+  (adjustable with the scroll speed setting)
 - Updates and restarts don't lose your place: the pointer waits for a restarting
   computer and goes back to it
 - Encrypted link (AES-256-GCM, key derived from a shared password)
