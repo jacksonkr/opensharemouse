@@ -152,7 +152,13 @@ def permissions_granted() -> bool:
     return _granted_now()
 
 
-FRESH_CHECK_EVERY = 3.0   # seconds between checks in a new process while waiting
+FRESH_CHECK_EVERY = 5.0   # seconds between checks in a new process while waiting
+RESTARTED_FLAG = "--after-permission-restart"
+
+
+def _child_env() -> dict:
+    # a new, independent run of a PyInstaller build, not a child of this one
+    return dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
 
 
 def _fresh_process_granted() -> bool:
@@ -165,24 +171,38 @@ def _fresh_process_granted() -> bool:
         cmd = [sys.executable, "-m", "opensharemouse", "--check-permissions"]
     try:
         return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL, timeout=20).returncode == 0
+                              stderr=subprocess.DEVNULL, env=_child_env(),
+                              timeout=20).returncode == 0
     except (OSError, subprocess.SubprocessError):
         log.debug("permission check in a new process failed", exc_info=True)
         return False
 
 
+def _app_bundle() -> Optional[str]:
+    """…/OpenShareMouse.app for the packaged app, else None."""
+    if not getattr(sys, "frozen", False):
+        return None
+    exe = os.path.realpath(sys.executable)
+    app = os.path.dirname(os.path.dirname(os.path.dirname(exe)))   # Contents/MacOS/x
+    return app if app.endswith(".app") else None
+
+
 def _restart_fresh() -> None:
     """Start this program again (after this process has let go of its ports)
     and leave: the new process gets the permissions this one can't see."""
-    if getattr(sys, "frozen", False):
-        argv = [sys.executable] + sys.argv[1:]
+    args = [a for a in sys.argv[1:] if a != RESTARTED_FLAG] + [RESTARTED_FLAG]
+    app = _app_bundle()
+    if app:
+        # through LaunchServices, like opening it from Finder
+        cmd = ["/bin/sh", "-c", 'sleep 1; exec /usr/bin/open -n "$0" --args "$@"', app] + args
+    elif getattr(sys, "frozen", False):
+        cmd = ["/bin/sh", "-c", 'sleep 1; exec "$@"', "sh", sys.executable] + args
     else:
-        argv = [sys.executable, "-m", "opensharemouse"] + sys.argv[1:]
+        cmd = ["/bin/sh", "-c", 'sleep 1; exec "$@"', "sh",
+               sys.executable, "-m", "opensharemouse"] + args
     log.warning("Permissions are on, but this process can't see them yet: restarting")
     logging.shutdown()
-    env = dict(os.environ, OSM_PERMISSION_RESTART="1")
-    subprocess.Popen(["/bin/sh", "-c", 'sleep 1; exec "$@"', "sh"] + argv,
-                     env=env, close_fds=True, start_new_session=True)
+    subprocess.Popen(cmd, env=_child_env(), close_fds=True, start_new_session=True)
     os._exit(0)
 
 
@@ -260,8 +280,7 @@ class MacBackend(Backend):
     def start(self, handler: InputHandler) -> None:
         self.handler = handler
         self._activity = _disable_app_nap()
-        # set by _restart_fresh; removed so later restarts don't inherit it
-        restarted = os.environ.pop("OSM_PERMISSION_RESTART", None) is not None
+        restarted = RESTARTED_FLAG in sys.argv     # added by _restart_fresh
         if not _permissions_ok(prompt=True):
             from ..shell import notify_user
             notify_user(

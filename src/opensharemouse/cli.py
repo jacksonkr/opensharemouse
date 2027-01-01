@@ -57,6 +57,8 @@ def build_parser() -> argparse.ArgumentParser:
     # macOS: exit 0 if this program has both permissions (asked from a new
     # process while the running one waits, since its own answer can go stale)
     p.add_argument("--check-permissions", action="store_true", help=argparse.SUPPRESS)
+    # macOS: set on the restart that follows a permission being switched on
+    p.add_argument("--after-permission-restart", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return p
