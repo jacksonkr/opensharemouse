@@ -32,16 +32,20 @@ certificate the PC trusts.
 ## macOS (.app, signed and notarized for download)
 
 ```
-python -m pip install pyinstaller
-python -m PyInstaller --noconfirm --clean --onedir --windowed --name OpenShareMouse \
-  --paths src --collect-submodules opensharemouse --collect-data opensharemouse \
-  --osx-bundle-identifier com.jacksonkr.opensharemouse packaging/launch.py
+SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" \
+NOTARY_KEY=AuthKey_XXXX.p8 NOTARY_KEY_ID=XXXX NOTARY_ISSUER=<issuer id> \
+  packaging/build_mac.sh
 ```
 
-Output: `dist/OpenShareMouse.app`. Still to do:
-- `LSUIElement = true` in Info.plist (menu bar app, no Dock icon) and an .icns icon
-- codesign with the Developer ID Application certificate and the hardened
-  runtime, then notarize (`xcrun notarytool`) and staple
+Output: `build/mac/OpenShareMouse-<version>-macos.dmg`, with the app and the DMG
+both signed, notarized and stapled. `NOTARY_PROFILE` (a notarytool keychain
+profile) works in place of the three `NOTARY_KEY` variables. Without
+`SIGN_IDENTITY` the app is signed ad hoc and only runs on the Mac that built it.
+
+The build runs on the building Mac's architecture only, and on the oldest macOS
+its Python supports: with Xcode's Python 3.9 that is Apple silicon, macOS 14.
+
+Still to do:
 - start at login with SMAppService
 - The Mac App Store is unlikely to accept it: sandboxed apps can't post input
   events to other apps.
