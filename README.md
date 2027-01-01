@@ -59,6 +59,26 @@ ShareMouse.
 
 ## Install
 
+Download the latest version from the
+[Releases](https://github.com/jacksonkr/opensharemouse/releases/latest) page and
+install it on each computer. You don't need Python.
+
+- **Windows**: download the `windows.zip` file, unzip it somewhere permanent and run
+  `OpenShareMouse.exe`. It isn't code-signed yet, so if Windows says "Windows
+  protected your PC", click **More info → Run anyway**. When Windows Firewall asks,
+  allow it on **Private networks**.
+- **macOS** (Apple silicon, macOS 14 or later): download the `macos.dmg` file, open it
+  and drag OpenShareMouse to Applications. It's signed and notarized by Apple. Turn it
+  on under **System Settings → Privacy & Security → Accessibility** and
+  **Input Monitoring** when asked.
+
+A setup page opens in your browser the first time. Name the computer and pick a
+password, and use the **same password on every computer**.
+
+On an Intel Mac or an older macOS, install from source instead.
+
+## Install from source
+
 Requires Python 3.9+ on each computer (the one built into macOS works).
 
 ### Windows
@@ -91,7 +111,7 @@ Accessibility** and **→ Input Monitoring**. Turn them on for **OpenShareMouse*
 for them and continues by itself once they're on. Also allow incoming
 connections if the macOS firewall asks.
 
-## Run
+## Run from source
 
 Pick a password and use the **same one on every computer**:
 
@@ -181,7 +201,8 @@ backend, so they never touch your real mouse or keyboard.
 - [x] Copy/paste files between computers
 - [x] Drag & drop files across screens
 - [x] Tray / menu bar status icon, start at login
-- [ ] Signed, standalone Windows and macOS apps
+- [x] Standalone Windows and macOS apps (the macOS one is signed and notarized)
+- [ ] Signed Windows app
 - [ ] Linux
 
 ## Support
