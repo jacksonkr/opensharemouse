@@ -57,6 +57,9 @@ class _Delegate(NSObject):
     def restart_(self, sender):
         self.shell.restart()
 
+    def donate_(self, sender):
+        self.shell.donate()
+
     def where_(self, timer):
         """Say where the menu bar icon ended up (a full menu bar on a Mac with a
         notch hides the icons that don't fit)."""
@@ -118,6 +121,7 @@ class MacShell(Shell):
                            ("Bring pointer here", "goHome:"),
                            ("Restart", "restart:"),
                            (None, None),
+                           ("Buy me a coffee", "donate:"),
                            ("Quit OpenShareMouse", "quit:")):
             if title is None:
                 menu.addItem_(NSMenuItem.separatorItem())

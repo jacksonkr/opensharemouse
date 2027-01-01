@@ -30,7 +30,7 @@ SM_CXSMICON = 49
 MF_STRING, MF_SEPARATOR, MF_GRAYED = 0x0, 0x800, 0x1
 TPM_RIGHTBUTTON, TPM_RETURNCMD, TPM_NONOTIFY = 0x2, 0x100, 0x80
 
-CMD_OPEN, CMD_HOME, CMD_RESTART, CMD_QUIT = 1, 2, 3, 4
+CMD_OPEN, CMD_HOME, CMD_RESTART, CMD_QUIT, CMD_DONATE = 1, 2, 3, 4, 5
 
 
 class GUID(ctypes.Structure):
@@ -171,6 +171,7 @@ class WindowsShell(Shell):
         user32.AppendMenuW(menu, MF_STRING, CMD_HOME, "Bring pointer here")
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         user32.AppendMenuW(menu, MF_STRING, CMD_RESTART, "Restart")
+        user32.AppendMenuW(menu, MF_STRING, CMD_DONATE, "Buy me a coffee")
         user32.AppendMenuW(menu, MF_STRING, CMD_QUIT, "Quit OpenShareMouse")
         pt = wt.POINT()
         user32.GetCursorPos(ctypes.byref(pt))
@@ -183,7 +184,8 @@ class WindowsShell(Shell):
 
     def _command(self, cmd: int) -> None:
         actions = {CMD_OPEN: self.open_ui, CMD_HOME: self.go_home,
-                   CMD_RESTART: self.restart, CMD_QUIT: self.quit}
+                   CMD_RESTART: self.restart, CMD_QUIT: self.quit,
+                   CMD_DONATE: self.donate}
         fn = actions.get(cmd)
         if fn:
             try:

@@ -184,6 +184,11 @@ backend, so they never touch your real mouse or keyboard.
 - [ ] Signed, standalone Windows and macOS apps
 - [ ] Linux
 
+## Support
+
+OpenShareMouse is free. If it's useful to you, you can
+[buy me a coffee](https://buymeacoffee.com/bluernd).
+
 ## License
 
 [MIT](LICENSE): free to use, modify and share.

@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import threading
+import webbrowser
 from typing import Callable, Tuple
+
+from .. import DONATE_URL
 
 
 class Shell:
@@ -16,6 +19,9 @@ class Shell:
         self.go_home = go_home
         self.restart = restart
         self.quit = quit
+
+    def donate(self) -> None:
+        webbrowser.open(DONATE_URL)
 
     def run(self, done: threading.Event) -> None:
         """Block until `done` is set. Runs on the main thread."""
