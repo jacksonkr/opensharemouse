@@ -54,6 +54,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-tray", action="store_true", help="no tray / menu bar icon (console only)")
     p.add_argument("--backend", default="auto", choices=["auto", "windows", "macos", "dummy"],
                    help=argparse.SUPPRESS)
+    # macOS: exit 0 if this program has both permissions (asked from a new
+    # process while the running one waits, since its own answer can go stale)
+    p.add_argument("--check-permissions", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("-v", "--verbose", action="store_true", help="debug logging")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return p
@@ -162,6 +165,11 @@ def _setup_in_browser(cfg) -> bool:
 
 def main(argv: list | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.check_permissions:
+        if sys.platform != "darwin":
+            return 0
+        from .platform.macos import permissions_granted
+        return 0 if permissions_granted() else 1
     path = (args.config or (cfgmod.default_config_dir() / "config.json")).resolve()
     _setup_logging(args.verbose, path.parent / "opensharemouse.log")
 

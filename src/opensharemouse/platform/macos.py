@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import subprocess
+import sys
 import threading
 import time
 from typing import Optional
@@ -130,10 +132,81 @@ def _listen_probe() -> bool:
     return True
 
 
+def _permission_state() -> tuple:
+    """(Accessibility, Input Monitoring preflight, event-tap probe)."""
+    ax = _check_accessibility(False)
+    try:
+        listen = bool(Quartz.CGPreflightListenEventAccess())
+    except AttributeError:  # older macOS / pyobjc
+        listen = True
+    return ax, listen, (_listen_probe() if ax and not listen else listen)
+
+
 def _granted_now() -> bool:
-    if _permissions_ok(prompt=False):
-        return True
-    return _check_accessibility(False) and _listen_probe()
+    ax, _, probe = _permission_state()
+    return ax and probe
+
+
+def permissions_granted() -> bool:
+    """Used by `--check-permissions` in a fresh process."""
+    return _granted_now()
+
+
+FRESH_CHECK_EVERY = 3.0   # seconds between checks in a new process while waiting
+
+
+def _fresh_process_granted() -> bool:
+    """Ask a new process of this same program. macOS can keep giving a running
+    process its old answer after a permission is switched on, while a new
+    process (same app, same signature, so the same permission entries) sees it."""
+    if getattr(sys, "frozen", False):
+        cmd = [sys.executable, "--check-permissions"]
+    else:
+        cmd = [sys.executable, "-m", "opensharemouse", "--check-permissions"]
+    try:
+        return subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=20).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        log.debug("permission check in a new process failed", exc_info=True)
+        return False
+
+
+def _restart_fresh() -> None:
+    """Start this program again (after this process has let go of its ports)
+    and leave: the new process gets the permissions this one can't see."""
+    if getattr(sys, "frozen", False):
+        argv = [sys.executable] + sys.argv[1:]
+    else:
+        argv = [sys.executable, "-m", "opensharemouse"] + sys.argv[1:]
+    log.warning("Permissions are on, but this process can't see them yet: restarting")
+    logging.shutdown()
+    env = dict(os.environ, OSM_PERMISSION_RESTART="1")
+    subprocess.Popen(["/bin/sh", "-c", 'sleep 1; exec "$@"', "sh"] + argv,
+                     env=env, close_fds=True, start_new_session=True)
+    os._exit(0)
+
+
+def _wait_for_permissions(restarted: bool) -> None:
+    # restart for this only once in a row, in case a new process is judged
+    # differently from this one and would keep saying yes
+    if restarted:
+        log.warning("Still waiting after a restart: if it doesn't continue, remove "
+                    "OpenShareMouse from both permission lists and add it again")
+    last = None
+    next_fresh = time.monotonic() + FRESH_CHECK_EVERY
+    while True:
+        state = _permission_state()
+        if state != last:
+            log.info("Permissions: Accessibility %s, Input Monitoring %s (event tap %s)",
+                     *("on" if s else "off" for s in state))
+            last = state
+        if state[0] and state[2]:
+            return
+        if not restarted and time.monotonic() >= next_fresh:
+            if _fresh_process_granted():
+                _restart_fresh()
+            next_fresh = time.monotonic() + FRESH_CHECK_EVERY
+        time.sleep(1)
 
 
 # NX_KEYTYPE_* codes for the media keys
@@ -187,20 +260,21 @@ class MacBackend(Backend):
     def start(self, handler: InputHandler) -> None:
         self.handler = handler
         self._activity = _disable_app_nap()
+        # set by _restart_fresh; removed so later restarts don't inherit it
+        restarted = os.environ.pop("OSM_PERMISSION_RESTART", None) is not None
         if not _permissions_ok(prompt=True):
             from ..shell import notify_user
             notify_user(
                 "OpenShareMouse needs permission",
                 "In System Settings > Privacy & Security, turn on OpenShareMouse under both "
                 "Accessibility and Input Monitoring. OpenShareMouse continues by itself once "
-                "both are on.")
+                "both are on. If it still isn't working, quit OpenShareMouse and open it again.")
             subprocess.Popen(["/usr/bin/open", "x-apple.systempreferences:"
                               "com.apple.preference.security?Privacy_Accessibility"])
             log.warning("Waiting for Accessibility and Input Monitoring permission…")
             # wait for as long as it takes: giving up looked like a crash to users
             # who turned the permissions on later
-            while not _granted_now():
-                time.sleep(1)
+            _wait_for_permissions(restarted)
             log.info("Permissions granted")
         for attempt in range(6):
             self._error = None
